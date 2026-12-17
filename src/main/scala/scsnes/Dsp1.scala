@@ -2,18 +2,20 @@ package scsnes
 
 /** Command-level DSP-1. Math is evaluated analytically, not via NEC firmware.
   * Words on the serial data port are little endian, angles wrap at 65536.
-  * Raster and ground targeting still use an analytical camera model. */
+  * Camera geometry uses signed Q15 products and normalized exponents. */
 final class Dsp1(cart: Cartridge) extends Expansion:
   private val in = new Array[Int](7)
   private val out = new Array[Int](4)
   private var command = -1
   private var received, needed, pos, bytes, scan = 0
   private val matrices = Array.ofDim[Int](3,9)
-  private var eyeX, eyeY, eyeZ, centerX, centerY, focal, sinA, cosA, sinZ, cosZ = 0.0
+  private var centerX, centerY, sinA, cosA, sinZ, offset = 0
+  private var plane, targetSecant, rasterSecant = (0,0)
+  private val limits = Array(14516,14519,14522,14526,14528,14532,14535,14538,
+    14542,14544,14548,14551,14554,14557,14560,14564)
   private val unit = math.Pi/32768.0
   private def radians(i: Int) = in(i)*unit
   private def round(d: Double) = math.round(d).toInt
-  private def clamp(d: Double) = round(math.max(-32768.0,math.min(32767.0,d)))
   private def q(a: Int,b: Int): Int = (a*b) >> 15
   // Quantize the coarse phase once. The low byte is a tangent displacement
   // in Q15, using the rational approximation 355/113 for pi.
@@ -104,10 +106,36 @@ final class Dsp1(cart: Cartridge) extends Expansion:
     out(0) = x; out(1) = y; out(2) = z; out(3) = w
     pos = 0; bytes = count*2
 
+  private def signed(n: Int): Int = n.toShort.toInt
+  private def mantissa(value: Int): (Int,Int) =
+    val v = signed(value)
+    val shift = leading(v)-17
+    (v << shift,-shift)
+  private def expand(value: Int,e: Int): Int =
+    val normalizedExponent = e-(leading(value)-17)
+    if value == 0 || normalizedExponent < -15 then 0
+    else if normalizedExponent > 0 then value.sign*32767
+    else if e < 0 then value >> -e else value << e
+
+  // Target coordinates use 8.8 input. Raster coefficients instead carry an
+  // extra bit of scale and use the horizon-corrected secant.
+  private def scales(line: Int,power: Int,secant: (Int,Int)): (Int,Int) =
+    val (k,e) = inverse(signed(offset+q(line,sinZ)),power)
+    val scale = signed(q(k,plane._1))
+    val exponent = e+plane._2
+    (expand(scale,exponent),expand(signed(q(scale,secant._1)),exponent+secant._2))
+
   private def raster(): Unit =
-    val scale = 256.0*eyeZ/(focal*cosZ + scan*sinZ)
-    reply(clamp(scale*cosA),clamp(-scale*sinA/cosZ),clamp(scale*sinA),clamp(scale*cosA/cosZ),4)
-    scan += 1
+    val (u,v) = scales(scan,7,rasterSecant)
+    reply(q(u,cosA),q(v,-sinA),q(u,sinA),q(v,cosA),4)
+    scan = signed(scan+1)
+
+  private def target(x: Int,y: Int): Unit =
+    val (u,v) = scales(y,8,targetSecant)
+    val across = q(u,signed(x << 8))
+    val along = q(v,signed(y << 8))
+    reply(centerX+q(across,cosA)+q(along,-sinA),
+      centerY-q(across,sinA)+q(along,cosA),count=2)
 
   private def attitude(): Unit =
     val m = matrices(command >> 4)
@@ -176,6 +204,39 @@ final class Dsp1(cart: Cartridge) extends Expansion:
     for i <- 0 to 2 do
       origin(i) = (in(i)+q(in(3),normal(i))-q(lens,normal(i))).toShort.toInt
 
+    sinA = a
+    cosA = b
+    sinZ = c
+    plane = mantissa(in(2)+q(in(3),normal(2)))
+    val angle = in(6)
+    val limit = limits(-plane._2)
+    val tilt = angle.max(1-limit).min(limit)
+    val slope = sine(tilt)
+    val tiltCos = cosine(tilt)
+    targetSecant = inverse(tiltCos,0)
+    val radius = expand(signed(q(plane._1,targetSecant._1)),plane._2+targetSecant._2)
+    val displacement = q(radius,slope)
+    centerX = signed(in(0)+q(in(3),normal(0))+q(displacement,a))
+    centerY = signed(in(1)+q(in(3),normal(1))-q(displacement,b))
+
+    // Beyond the horizon limit, approximate the vertical offset and
+    // curvature separately. The ground center above uses the original slope.
+    var correction = 0
+    var corrected = tiltCos
+    if angle >= limit || angle <= -limit then
+      val delta = if angle < 0 then angle.max(-32767)+limit else angle-limit-1
+      val t = signed(~(delta << 2))
+      val slopeTerm = 25736+q(q(t,5292),t)
+      correction = -q(q(slopeTerm,t),lens)
+      val square = signed(q(t,t))
+      corrected = signed(tiltCos+q(q(square,10106+q(square,2598)),tiltCos))
+    offset = signed(q(lens,corrected))
+    rasterSecant = inverse(corrected,0)
+    val (recip,power) = inverse(slope,0)
+    val (verticalBase,shift) = mantissa(offset)
+    val horizon = expand(-signed(q(verticalBase,recip)),shift+power)
+    reply(correction,horizon,centerX,centerY,4)
+
   private def leading(n: Int) = Integer.numberOfLeadingZeros(if n < 0 then ~n else n)
   // Normalize a signed double word into a Q15 mantissa plus a shift count.
   private def normalize(n: Int): (Int,Int) =
@@ -204,11 +265,6 @@ final class Dsp1(cart: Cartridge) extends Expansion:
     val lensShift = leading(lens)-17
     val factor = q(reciprocal,lens << lensShift).toShort.toInt
     val exponent = bits-15-lensShift
-    def expand(value: Int,e: Int): Int =
-      val normalizedExponent = e-(leading(value)-17)
-      if value == 0 || normalizedExponent < -15 then 0
-      else if normalizedExponent > 0 then value.sign*32767
-      else if e < 0 then value >> -e else value << e
     def coordinate(axis: Array[Int]) = expand(q(dot(axis),factor).toShort.toInt,exponent+power)
     reply(coordinate(horizontal),coordinate(vertical),expand(factor,exponent+adjust-7),count=3)
 
@@ -252,17 +308,8 @@ final class Dsp1(cart: Cartridge) extends Expansion:
         reply(dot(0),dot(1),dot(2),count=if (command & 15) == 11 then 1 else 3)
       case 2 =>
         camera()
-        sinA = math.sin(radians(5)); cosA = math.cos(radians(5))
-        sinZ = math.sin(radians(6)); cosZ = math.max(0.001,math.cos(radians(6)))
-        focal = in(4)
-        eyeX = x-in(3)*sinA*sinZ; eyeY = y+in(3)*cosA*sinZ; eyeZ = z+in(3)*cosZ
-        centerX = eyeX+eyeZ*sinA*sinZ/cosZ
-        centerY = eyeY-eyeZ*cosA*sinZ/cosZ
-        reply(0,clamp(-focal*cosZ/sinZ),round(centerX),round(centerY),4)
       case 6 => project()
       case 10 => scan = x; raster()
-      case 14 =>
-        val d = eyeZ/(focal*cosZ+y*sinZ)
-        reply(round(centerX+d*(x*cosA-y*sinA/cosZ)),round(centerY+d*(x*sinA+y*cosA/cosZ)),count=2)
+      case 14 => target(x,y)
       case 15 => reply(0)
       case 47 => reply(0x0101)

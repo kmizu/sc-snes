@@ -856,6 +856,41 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(distance,-586759842)
   }
 
+  test("DSP-1 camera clipping, raster and targeting share fixed-point screen geometry") {
+    val d = board(0x20,3).expansion
+    val port = 0x208000
+    def command(id: Int,values: Seq[Int],length: Int) =
+      d.writeHost(port,id)
+      for v <- values do
+        d.writeHost(port,v & 255)
+        d.writeHost(port,(v >>> 8) & 255)
+      List.fill(length)((d.readHost(port,false) | (d.readHost(port,false) << 8)).toShort.toInt)
+    def scene(v: Seq[Int],alias: Int) =
+      val setup = command(2+alias,v.take(7),4)
+      val line = command(10+alias,v.takeRight(1),4)
+      d.writeHost(port,128)
+      setup ++ line ++ command(14+alias,v.takeRight(2),2)
+    assertEquals(scene(List(0,0,300,0,200,3000,16000,70,40),0),
+      List(29,-36,474,-1604,994,-1653,294,5587,484,-803))
+    // Snes9x Op02, Op0A and Op0E outputs in serial port order.
+    var hash = 1
+    var seed = 17
+    for i <- 0 until 2048 do
+      val values = Vector.fill(9) {
+        seed = seed*1664525+1013904223
+        seed >> 16
+      }.updated(4,i%512+1)
+      for word <- scene(values,(i & 3)*16) do hash = hash*31+(word & 65535)
+    assertEquals(hash,-1659825210)
+    def tilted(angle: Int) = scene(List(0,0,300,0,200,3000,angle,70,40),0)
+    assertEquals(tilted(14534).takeRight(3),List(5640,484,-804))
+    assertEquals(tilted(14535).takeRight(3),List(5642,484,-803))
+    assertEquals(tilted(-32768).take(4),List(-35,35,-475,1606))
+    command(2,List(10,-42,700,150,256,7200,4800),4)
+    assertEquals(command(10,List(32767),8),List(10,-11,8,12,-12,10,-10,-14))
+    d.writeHost(port,128)
+  }
+
   test("DSP-1 little endian ports, multiplication, distance and raster streaming") {
     val m = board(0x20,3)
     val port = 0x208000
@@ -870,7 +905,7 @@ class HardwareSuite extends munit.FunSuite:
     send(2,0,0,256,0,128,0,0)
     for _ <- 0 to 3 do word
     send(10,0)
-    for _ <- 1 to 2 do assertEquals(List.fill(4)(word),List(512,0,0,512))
+    for _ <- 1 to 2 do assertEquals(List.fill(4)(word),List(515,0,0,515))
     m.write(port,128)
     assertEquals(m.read(0x20c000),0x84)
     assert(!board(0x30,3).cart.supported)

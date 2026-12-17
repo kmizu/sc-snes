@@ -113,6 +113,7 @@ sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設�
 | [SPC700 と S-DSP](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) | PeterLemon 7 本で 81 命令コード、blargg 3 本でタイマー、メモリのアクセス時点、S-DSP の再生中の BRR 書き換えや各レジスタのタイミングを検査。2010 年の診断 ROM 12 本でポートからの命令実行、RAM の保護、タイマーの速度と停止を検査。`spc_smp` は IPL 照合までの進行を検査 |
 | [CPU・IRQ・NMI・HDMA](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100/KungFuFurby-test-ROMs) | 13 本でスタック転送、割り込みの発生・解除、発生時のバス読み出し、タイマー設定変更、HDMA の初期化・同期・通常 DMA との競合を検査。IRQ と NMI のカウンタ記録を各 4,096 バイト照合 |
 | [NESER](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) | 41 本で HDMA による解像度切替、色演算・輝度、Mode 7、スプライト、タイル単位のスクロールを検査。スクロールは起動状態とテスト側で BG3VOFS を 0 に設定した状態を比較 |
+| [BS Demo Memory Pack](https://github.com/Krokodyl/bsdemo-mpack/tree/0ff55cce8f0ca0807bad3911b7fbf9d0dc84f9fe) | BIOS を使わずに `.bs` を起動し、コントローラで時刻を表示。2 月 29 日から 3 月 1 日への切り替わりを検査 |
 | [BeagleSatella](https://github.com/hendersa/BeagleSatellaviewTestRom/tree/d3de8564e4c46db83116f7c2926ca61e42b90a77) | コントローラで 2 系統のチャンネル番号を変更し、レジスタと画面に読み戻した値を検査 |
 | [SNES_stuff](https://github.com/bbbradsmith/SNES_stuff) | ctrltest_simple の B / A 入力表示、dizworld の Mode 7、twoship の表示、noise31 の PCM を確認 |
 | USB 入力 | SDL 仮想パッド 2 台で軸・ハット・ボタン・割り当て変更・切断、8 台でマルチタップ 2 台分のシリアル読み取りを検証。Logicool Cordless RumblePad 2 の実機で SNES の全 12 入力を検出。複数同時押しを含む JOY1 の読出しを確認 |

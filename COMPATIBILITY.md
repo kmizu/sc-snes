@@ -29,6 +29,8 @@ DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。
 
 [サテラビューのテスト](src/test/scala/scsnes/SatellaviewSuite.scala) では、実 BIOS も放送データも使わず、合成した 65C816 プログラムと受信パケットを使う。メモリ配置は [ares の MCC](https://github.com/ares-emulator/ares/blob/master/ares/sfc/coprocessor/mcc/mcc.cpp) と [SA-1 の ROM バンク選択](https://github.com/ares-emulator/ares/blob/master/ares/sfc/coprocessor/sa1/rom.cpp)、フラッシュの操作とキューは [Fullsnes](https://problemkaputt.de/fullsnes.htm#snescartsatellaviewsatellitereceiverminiflashcard) を参考にした。ローカル放送ファイルの命名とチャンネル 0 の時刻形式は [Snes9x の BS-X 処理](https://github.com/snes9xgit/snes9x/blob/master/bsx.cpp) に合わせた。ファイルの先頭と末尾からステータスを生成し、毎秒約 600 フレーム（1 フレーム 22 バイト）で供給する。受信機の有無と B バスの読み書きはゲーム本体のマッパーから独立させている。
 
+[BS Demo Memory Pack](https://github.com/Krokodyl/bsdemo-mpack/tree/0ff55cce8f0ca0807bad3911b7fbf9d0dc84f9fe) は BIOS なしで起動し、上、A の順に押して時刻を表示する。CI では受信機にテスト用の時計を接続し、`02/29 23:59:59` と 1 秒後の `03/01 00:00:00` を上下 2 枚のタイルから読み取る。最後に A で時刻表示を消す。デモの「Exit to town」「Reboot BIOS」は BS-X BIOS のコードに戻る機能で、直接起動では使えない。
+
 [BeagleSatella](https://github.com/hendersa/BeagleSatellaviewTestRom/tree/d3de8564e4c46db83116f7c2926ca61e42b90a77) を通常のカートリッジとして起動し、受信機を接続する。START で表示を切り替え、B でビットを編集し、Y で書き込み、X と SELECT で読み直す。テスト側から受信レジスタへの書き込みは行わず、2 系統のチャンネル番号がそれぞれ 128 と 64 になることをレジスタと VRAM の両方で検査する。
 
 VRAM ポートの先読みと書き込みは、強制ブランク中と垂直帰線期間中に限って VRAM にアクセスする。[ares の PPU 処理](https://github.com/ares-emulator/ares/blob/master/ares/sfc/ppu/io.cpp) も参考に、表示期間中は先読み結果を 0 とし、書き込みが無効でもアドレスを進める。224 行と 239 行の境界、強制ブランク解除前の先読み、2 フィールドにまたがる DMA の書き込み範囲を検査する。切り替え直後の数クロックの動作は実機未検証。

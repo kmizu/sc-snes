@@ -10,7 +10,8 @@ trait Expansion:
 
 /** Machine time is measured in master clocks. CPU instructions and DMA may
   * overrun a boundary; the debt carries over to the next scheduling slice. */
-final class Machine(val cart: Cartridge) extends Bus:
+final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends Bus:
+  def this(cart: Cartridge) = this(cart,java.time.Clock.systemDefaultZone())
   val wram = new Array[Byte](131072)
   val ppu = new Ppu(cart.pal)
   val apu = cart.ipl.fold(new Spc)(bytes => new Spc(bytes))
@@ -19,7 +20,7 @@ final class Machine(val cart: Cartridge) extends Bus:
   private var receiver: BsReceiver = null
   def connectReceiver(enabled: Boolean): Unit =
     if enabled || bs != null then
-      if receiver == null then receiver = new BsReceiver(cart.channels)
+      if receiver == null then receiver = new BsReceiver(cart.channels,receiverClock)
     else receiver = null
   connectReceiver(false)
   val expansion: Expansion =

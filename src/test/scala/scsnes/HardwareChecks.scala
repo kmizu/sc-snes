@@ -1,9 +1,10 @@
 package scsnes
 
 import java.nio.file.Path
+import java.time.{Clock,Instant,ZoneId,ZoneOffset}
 
-/** Brad Smith's SNES_stuff. WRAM checks use the published tests' zero page
-  * layouts. Image hashes detect drift in previously inspected demo frames. */
+/** Public hardware and Satellaview diagnostics. WRAM and VRAM offsets
+  * follow the test programs. Image hashes are inspected regression frames. */
 object HardwareChecks:
   def main(args: Array[String]): Unit =
     def load(name: String) = new Machine(Cartridge.load(Path.of("target/rom-tests/hardware",name+".sfc")))
@@ -46,6 +47,52 @@ object HardwareChecks:
     press(0x2000) // reload all
     checkChannels(128,64)
     println("BeagleSatella register editor: both channels written and read back")
+
+    // Boot the public BS Memory image without a BIOS. Its default selection
+    // is Exit to town. Move up once, then toggle the time display with A.
+    val pack = Cartridge.load(Path.of("target/rom-tests/hardware/bs-demo-mpack.bs"),
+      Path.of("target/rom-tests/hardware/no-firmware"))
+    require(pack.bs.exists(_.direct.contains(Mapping.LoROM)))
+    var now = Instant.parse("2000-02-29T14:59:59Z")
+    val source = new Clock:
+      override def getZone: ZoneId = ZoneOffset.ofHours(9)
+      override def withZone(zone: ZoneId): Clock = Clock.fixed(now,zone)
+      override def instant(): Instant = now
+    val demo = new Machine(pack,source)
+    def action(key: Int): Unit =
+      demo.pads(0) = key
+      step(demo,6)
+      demo.pads(0) = 0
+      step(demo,24)
+    def displayed(): String =
+      val tiles = demo.ppu.vram
+      val symbols = "0123456789:/"
+      (0 until 14).map { i =>
+        val top = tiles(0x7e2d+i)&255
+        if i == 5 then ' '
+        else if top >= 0xe0 && top <= 0xeb && (tiles(0x7e4d+i)&255) == top+16 then symbols(top-0xe0)
+        else '?'
+      }.mkString
+    step(demo,240)
+    action(0x800)
+    action(0x80)
+    require(displayed() == "02/29 23:59:59",displayed())
+    val before = demo.ppu.pixels.clone()
+    now = now.plusSeconds(1)
+    step(demo,60)
+    require(displayed() == "03/01 00:00:00",displayed())
+    // The train and water animate even when the clock is frozen. Count
+    // changes inside the date and time glyphs only.
+    val changed = (136 until 152).map { y =>
+      (104 until 216).count { x =>
+        val at = y*512+x
+        before(at) != demo.ppu.pixels(at)
+      }
+    }.sum
+    require(changed == 207,s"BS demo clock changed $changed pixels")
+    action(0x80)
+    require(displayed().contains('?'),"BS time still visible")
+    println("BS Memory demo: leap day, time rollover and menu input OK")
 
     for name <- Seq("ctrltest","ctrltest_auto","ctrltest_simple") do
       val m = load(name)

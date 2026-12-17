@@ -1405,6 +1405,41 @@ class HardwareSuite extends munit.FunSuite:
         assertEquals(p.pixels(512*row+511),expected,s"mode=$mode pal=$pal row=$row")
   }
 
+  test("An in-field SETINI write moves the NMI handler to the new vblank line") {
+    for pal <- Seq(false,true); initial <- Seq(0,4) do
+      val image = rom(pal=pal)
+      def emit(offset: Int,bytes: Int*): Unit =
+        bytes.zipWithIndex.foreach((value,i) => image(offset+i) = value.toByte)
+      // Enable NMI, change overscan, then wait. Handler latches the
+      // vertical beam position and saves both bytes in direct page RAM.
+      emit(0,0xa9,0x80,0x8d,0,0x42,0xa9,initial^4,0x8d,0x33,0x21,0xcb,0x80,0xfd)
+      emit(0x100,0xad,0x37,0x21,0xad,0x3d,0x21,0x85,0,0xad,0x3d,0x21,0x85,1,0xdb)
+      emit(0x7ffa,0,0x81)
+      val m = new Machine(Cartridge.parse(image))
+      m.write(0x2133,initial)
+      m.frame(false)
+      assert(m.cpu.stopped)
+      assertEquals((m.wram(0)&255) | ((m.wram(1)&1)<<8),if initial == 0 then 240 else 225)
+  }
+
+  test("Extending the picture inside the NMI handler generates a second edge at line 240") {
+    for pal <- Seq(false,true) do
+      val image = rom(pal=pal)
+      // Clear X, enable NMI and wait. Each interrupt records the beam
+      // position, acknowledges RDNMI and requests the 239-line picture.
+      val main = Array(0xa2,0,0xa9,0x80,0x8d,0,0x42,0xcb,0x80,0xfd)
+      val handler = Array(0xad,0x37,0x21,0xad,0x3d,0x21,0x95,0,0xe8,
+        0xad,0x3d,0x21,0xad,0x10,0x42,0xa9,4,0x8d,0x33,0x21,0x40)
+      main.map(_.toByte).copyToArray(image)
+      handler.map(_.toByte).copyToArray(image,0x100)
+      image(0x7ffa) = 0
+      image(0x7ffb) = 0x81.toByte
+      val m = new Machine(Cartridge.parse(image))
+      m.frame(false)
+      assertEquals(m.cpu.x,2)
+      assertEquals(m.wram.take(2).map(_ & 255).toList,List(225,240))
+  }
+
   test("NTSC short line and interlaced NTSC/PAL field timing independent of background mode") {
     for pal <- Seq(false,true); interlace <- Seq(false,true) do
       val m = new Machine(Cartridge.parse(rom(pal=pal)))

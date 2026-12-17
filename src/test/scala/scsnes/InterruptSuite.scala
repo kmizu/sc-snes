@@ -44,6 +44,27 @@ class InterruptSuite extends munit.FunSuite:
       assert(t.readIrq())
   }
 
+  test("Moving vblank across the beam re-arms NMI without repeating on acknowledgement") {
+    val t = timer(128,0,0)
+    val at = 230*1364+100
+    t.advance(at)
+    assert(t.takeNmi() && t.readNmi())
+    t.advance(at+4)
+    assert(!t.readNmi() && !t.takeNmi())
+    t.setVblank(240)
+    t.advance(at+8)
+    t.setVblank(225)
+    t.advance(at+10)
+    assert(t.readNmi() && !t.takeNmi())
+    t.advance(at+14)
+    assert(t.takeNmi())
+    t.setVblank(240)
+    t.advance(at+18)
+    assert(!t.readNmi())
+    t.advance(240*1364+6)
+    assert(t.takeNmi() && t.readNmi())
+  }
+
   test("NMI edge survives RDNMI acknowledgement and re-enabling uses the line level") {
     val t = timer(128,0,0)
     val start = 225*1364

@@ -260,7 +260,9 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
         if t >= lineLength then
           finishLine()
           ppu.endLine(line)
+        if r == 0x2133 then beforeRegister(t)
         ppu.writeAt(r & 63,v,hdot(t),verticalLine(t),video,previous)
+        if r == 0x2133 then events.setVblank(ppu.height+1)
     case r if r >= 0x2140 && r <= 0x217f =>
       syncAudioPort()
       apu.input(r & 3) = v

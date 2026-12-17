@@ -6,7 +6,7 @@ package scsnes
   */
 private[scsnes] final class Interrupts:
   private var control, horizontal, vertical = 0
-  private var matchActive, nmiFlag, irqFlag = false
+  private var matchActive, inBlank, nmiFlag, irqFlag = false
   private var nmiHeld, irqHeld = false
   private var pending = false
   private var start, row, blank, shortRow, longRow = 0
@@ -24,6 +24,8 @@ private[scsnes] final class Interrupts:
     previous = length
     length = 1364
     next = 2
+
+  def setVblank(firstLine: Int): Unit = blank = firstLine
 
   def setMode(value: Int): Unit =
     if (value & ~control & 128) != 0 && nmiFlag then pending = true
@@ -61,11 +63,13 @@ private[scsnes] final class Interrupts:
       if nmiHeld then
         nmiHeld = false
         if (control & 128) != 0 then pending = true
-      if h == 2 then
-        if row == 0 then nmiFlag = false
-        if row == blank then
-          nmiFlag = true
-          nmiHeld = true
+      // SETINI can move the boundary across the current beam position.
+      // RDNMI acknowledges the flag but does not change the comparator.
+      val blankNow = row >= blank
+      if blankNow != inBlank then
+        inBlank = blankNow
+        nmiFlag = blankNow
+        nmiHeld = blankNow
 
       // The comparator still sees the end of the preceding line at the
       // first two polls. H=0 is extended, and V resets early on line 0.

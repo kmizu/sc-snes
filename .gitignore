@@ -12,6 +12,9 @@ videos/
 *.st
 *.bs
 *.bsflash
+*.gb
+*.sgb
+*.gbc
 BS-X.bin
 BSX????-*.bin
 stbios.bin

@@ -211,7 +211,7 @@ class Player extends Application:
       if pack then tr("BS-X本体または対応ゲームを開く","Open BS-X base or compatible game")
       else if pair then tr("スーファミターボ  ·  スロットA","Sufami Turbo  ·  Slot A")
       else tr("ROMを開く","Open ROM"))
-    fc.getExtensionFilters.add(new FileChooser.ExtensionFilter("SNES ROM","*.sfc","*.smc","*.fig","*.st","*.bs","*.zip","BS-X.bin"))
+    fc.getExtensionFilters.add(new FileChooser.ExtensionFilter("SNES ROM","*.sfc","*.smc","*.fig","*.st","*.bs","*.gb","*.sgb","*.zip","BS-X.bin"))
     val dir = Path.of(pref.get("dir",sys.props("user.home")))
     if Files.isDirectory(dir) then fc.setInitialDirectory(dir.toFile)
     Option(fc.showOpenDialog(stage)).foreach { f =>
@@ -425,7 +425,7 @@ class Player extends Application:
     pauseItem.setText(if paused then tr("再開","Resume") else tr("一時停止","Pause"))
     overlay.setText(tr("一時停止","Paused"))
     open.setText(tr("▶   ROMを開く","▶   Open ROM"))
-    hint.setText(tr("ここにROMをドロップ   ·   SFC / SMC / FIG / ST / BS / ZIP","Drop a ROM here   ·   SFC / SMC / FIG / ST / BS / ZIP"))
+    hint.setText(tr("ここにROMをドロップ   ·   SFC / SMC / FIG / ST / BS / GB / ZIP","Drop a ROM here   ·   SFC / SMC / FIG / ST / BS / GB / ZIP"))
     state.setText(if idle then tr("●  待機中","●  Ready") else if paused || (autoPause && !stage.isFocused) then tr("Ⅱ  一時停止","Ⅱ  Paused") else tr("●  実行中","●  Playing"))
     val pair = slotB.fold("")(b => " + "+b.getFileName)
     stage.setTitle(path.fold("sc-snes")(f => s"${f.getFileName}$pair   —   sc-snes"))

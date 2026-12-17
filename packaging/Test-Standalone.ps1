@@ -1,5 +1,5 @@
 # Run from PowerShell 7 after build.ps1 -Package. Pass -Rom to test file opening too.
-param([string]$Rom,[switch]$Turbo,[switch]$Satellaview)
+param([string]$Rom,[switch]$Turbo,[switch]$Satellaview,[switch]$SuperGameBoy)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $test = Join-Path $root ('target/standalone-test-' + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -55,6 +55,17 @@ try {
         [IO.File]::WriteAllBytes("$test/$file",$pack)
         $options.ArgumentList = '"'+$test+'/'+$file+'"'
         $env:JAVA_TOOL_OPTIONS = '-Dscsnes.prefs=sc-snes-tests/bs "-Dscsnes.saves='+$test+'/saves" "-Dscsnes.firmware='+$test+'"'
+    } elseif ($SuperGameBoy) {
+        # An MBC1 program enables battery RAM and stores two bytes. Only the
+        # handheld CPU can write this memory, after the SNES host releases reset.
+        $gb = [byte[]]::new(32KB)
+        $gb[0x147] = 3
+        $gb[0x149] = 2
+        ([byte[]](0x3e,10,0xea,0,0,0x3e,0x47,0xea,0,0xa0,0x3e,0x42,0xea,1,0xa0,0x18,0xfe)).CopyTo($gb,0x100)
+        $file = 'handheld check.gb'
+        [IO.File]::WriteAllBytes("$test/$file",$gb)
+        $options.ArgumentList = '"'+$test+'/'+$file+'"'
+        $env:JAVA_TOOL_OPTIONS = '-Dscsnes.prefs=sc-snes-tests/sgb "-Dscsnes.saves='+$test+'/saves" "-Dscsnes.firmware='+$test+'"'
     } elseif ($Rom) {
         $file = Split-Path -Leaf $Rom
         $options.ArgumentList = '"' + (Resolve-Path -LiteralPath $Rom).Path + '"'
@@ -67,7 +78,7 @@ try {
         Start-Sleep -Milliseconds 200
         $window = Get-Process -Name sc-snes -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -like "$temp\sc-snes-*\sc-snes.exe" -and
-                $_.MainWindowTitle -like $(if ($Rom -or $Turbo -or $Satellaview) { "$file*sc-snes" } else { 'sc-snes' }) } |
+                $_.MainWindowTitle -like $(if ($Rom -or $Turbo -or $Satellaview -or $SuperGameBoy) { "$file*sc-snes" } else { 'sc-snes' }) } |
             Select-Object -First 1
         if ($window) { break }
     }
@@ -80,6 +91,15 @@ try {
     }
     Write-Output "$($window.MainWindowTitle) opened in $($watch.ElapsedMilliseconds) ms"
     Start-Sleep -Milliseconds 1100
+    if ($SuperGameBoy) {
+        # Wait for autosave even on cold CI runners, then check it after close.
+        $hash = (Get-FileHash -LiteralPath "$test/$file").Hash.ToLowerInvariant()
+        $save = "$test/saves/$hash.srm"
+        $deadline = $watch.Elapsed.TotalSeconds + 20
+        while (!(Test-Path -LiteralPath $save) -and !$wrapper.HasExited -and $watch.Elapsed.TotalSeconds -lt $deadline) {
+            Start-Sleep -Milliseconds 200
+        }
+    }
     $mods = $window.Modules | Where-Object { $_.ModuleName -in @('SDL2.dll','jvm.dll') }
     if ($mods.Count -ne 2 -or ($mods | Where-Object { $_.FileName -notlike "$temp\*" })) {
         throw 'Bundled Java / SDL not loaded'
@@ -93,6 +113,11 @@ try {
         $saved = [IO.File]::ReadAllBytes("$test/saves/$hash.srm")
         if ($saved.Length -ne 32KB -or $saved[0] -ne 0x4d -or $saved[1] -ne 0x50) { throw 'BS-X pack did not write SRAM' }
         Write-Output 'OK: BS-X BIOS executed memory pack and persisted SRAM'
+    }
+    if ($SuperGameBoy) {
+        $saved = [IO.File]::ReadAllBytes($save)
+        if ($saved.Length -ne 8KB -or $saved[0] -ne 0x47 -or $saved[1] -ne 0x42) { throw 'GB program did not write SRAM' }
+        Write-Output 'OK: Super Game Boy host started SM83 and persisted MBC1 RAM'
     }
     Write-Output 'OK: bundled Java and SDL, clean shutdown, standalone EXE only'
 } finally {

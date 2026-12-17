@@ -5,12 +5,18 @@ Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスー�
 ## 起動
 
 1. Windows 10 / 11 x64 で `sc-snes.exe` だけを好きなフォルダに置いてダブルクリックする。インストール、手動での展開、Java の事前準備は不要。
-2. 「ROMを開く」かドラッグ＆ドロップで `.sfc`、`.smc`、`.fig`、`.st`、`.bs`、`.zip` を指定する。ZIP 内は最初に見つかった対応ファイルを使う。コマンドラインからは `sc-snes.exe "C:\Games\game.sfc"` でも起動できる。
+2. 「ROMを開く」かドラッグ＆ドロップで `.sfc`、`.smc`、`.fig`、`.st`、`.bs`、`.gb`、`.sgb`、`.zip` を指定する。ZIP 内は最初に見つかった対応ファイルを使う。コマンドラインからは `sc-snes.exe "C:\Games\game.sfc"` でも起動できる。
 3. 初回は OS の言語が日本語なら日本語、それ以外は英語。「言語 / Language」からいつでも変更できる。
 
 起動中は同梱ランタイムなどを `%TEMP%\sc-snes-<ランダムなID>` に一時展開する（約 130 MB）。通常終了時にこの一時フォルダを削除する。EXE の隣にファイルを作る必要はない。セーブデータと設定は別に保持される。
 
 スーファミターボは 256 KiB の BIOS を手元で用意し、`%USERPROFILE%\.sc-snes\firmware\stbios.bin` に置く。1 本なら通常の「ROMを開く」を使う。2 本なら「ファイル」→「スーファミターボを2本開く…」で A、B の順に選ぶか、`sc-snes.exe "A.st" "B.st"` を実行する。先頭 1 MiB が BIOS とそのミラーで、続いて A、オフセット 2 MiB から B が入った結合イメージも読める。セーブはミニカセットごとに分ける。同じ内容の 2 本を使う場合のみ、B のファイル名を `<SHA-256>.p2.srm` にする。
+
+### スーパーゲームボーイ（試験対応）
+
+- 初代ゲームボーイ用の `.gb` または `.sgb` を開く。ZIP にも対応する。内蔵の自作プログラムは画面中央に 160×144 の映像を 4 階調で表示する。十字キー・A・B・Start・Select は 1P の同名ボタンに対応する。セーブは GB 側の ROM の SHA-256 ごとに分ける。
+- ROM のみ、MBC1、MBC2、MBC3（時計を含む）、MBC5 に対応する。ゲームボーイカラー専用ソフトや特殊な基板は対象外。内蔵プログラムでは SGB 専用の色指定・背景枠・多人数プレイを使えない。
+- 実機の SNES 側 BIOS を使う場合は `%USERPROFILE%\.sc-snes\firmware` に `SGB.sfc` または `SGB2.sfc` を置き、GB 側の ROM を開く。両方ある場合は 2 を優先する。GB 側の 256 バイトの起動 ROM は同じフォルダの `SGB.boot.rom` または `SGB2.boot.rom` から読む。ない場合はヘッダの送信を模擬して $0100 から実行する。市販 BIOS との組み合わせは未検証。
 
 ### サテラビュー（試験対応）
 
@@ -92,7 +98,7 @@ Windows x64、JDK 25、PowerShell 7 を使用。初回は Maven Central から s
 ./build.ps1 -Run -Rom "C:\Games\game.sfc"
 ./build.ps1 -RomTests               # 公開 ROM を取得し SHA-256 検証後に回帰テスト
 ./build.ps1 -ChipTests              # Super FX / SA-1 / DSP-1 の公開テストとデモ
-./build.ps1 -HardwareTests          # SNES_stuff 15 本、NESER 41 本、音源 23 本、JavaFX の操作
+./build.ps1 -HardwareTests          # SNES_stuff 15 本、NESER 41 本、音源 23 本、SGB 6 本、JavaFX の操作
 ./ci.ps1                            # Windows 用の CI 一式
 ./build.ps1 -Package                # 単独で起動できる dist/sc-snes.exe
 ./packaging/Test-Standalone.ps1      # Java のない PATH で起動と終了を確認
@@ -114,6 +120,7 @@ sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設�
 | [CPU・IRQ・NMI・HDMA](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100/KungFuFurby-test-ROMs) | 13 本でスタック転送、割り込みの発生・解除、発生時のバス読み出し、タイマー設定変更、HDMA の初期化・同期・通常 DMA との競合を検査。IRQ と NMI のカウンタ記録を各 4,096 バイト照合 |
 | [NESER](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) | 41 本で HDMA による解像度切替、色演算・輝度、Mode 7、スプライト、タイル単位のスクロールを検査。スクロールは起動状態とテスト側で BG3VOFS を 0 に設定した状態を比較 |
 | [BS Demo Memory Pack](https://github.com/Krokodyl/bsdemo-mpack/tree/0ff55cce8f0ca0807bad3911b7fbf9d0dc84f9fe) | BIOS を使わずに `.bs` を起動し、コントローラで時刻を表示。2 月 29 日から 3 月 1 日への切り替わりを検査 |
+| [blargg の GB 診断](https://github.com/retrio/gb-test-roms/tree/c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15) | SGB で CPU、命令時間、メモリアクセス 2 本、HALT、音源の 6 本を実行し、SNES 側の合格画面全体を照合 |
 | [BeagleSatella](https://github.com/hendersa/BeagleSatellaviewTestRom/tree/d3de8564e4c46db83116f7c2926ca61e42b90a77) | コントローラで 2 系統のチャンネル番号を変更し、レジスタと画面に読み戻した値を検査 |
 | [SNES_stuff](https://github.com/bbbradsmith/SNES_stuff) | ctrltest_simple の B / A 入力表示、dizworld の Mode 7、twoship の表示、noise31 の PCM を確認 |
 | USB 入力 | SDL 仮想パッド 2 台で軸・ハット・ボタン・割り当て変更・切断、8 台でマルチタップ 2 台分のシリアル読み取りを検証。Logicool Cordless RumblePad 2 の実機で SNES の全 12 入力を検出。複数同時押しを含む JOY1 の読出しを確認 |
@@ -136,4 +143,4 @@ sbt "Test / runMain scsnes.RestoreHarid Romancing-Sa-Ga3.sfc imported.srm restor
 
 ## English quick start
 
-Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. Press Enter to start, Shift for Select, arrows to move, Z/X for B/A, A/S for Y/X, and Q/W for L/R. Space pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1, DSP-1, DSP-2, S-DD1, OBC1, CX4, SPC7110, RTC-4513 and S-RTC support is experimental. DSP-3, DSP-4, ST010, ST011 and ST018 require user-supplied firmware under `%USERPROFILE%\.sc-snes\firmware` (e.g. `dsp3.rom` or `dsp3.program.rom` plus `dsp3.data.rom`). DSP-1 and DSP-2 use their command implementations unless firmware is provided. Sufami Turbo mini-cartridges need a 256 KiB stbios.bin in the firmware directory or an embedded BIOS. Choose **File → Open Sufami Turbo pair** for a second cartridge. See COMPATIBILITY.md for test coverage. Timing, graphics and sound are approximate. No games are included.
+Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. Press Enter to start, Shift for Select, arrows to move, Z/X for B/A, A/S for Y/X, and Q/W for L/R. Space pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1, DSP-1, DSP-2, S-DD1, OBC1, CX4, SPC7110, RTC-4513 and S-RTC support is experimental. DSP-3, DSP-4, ST010, ST011 and ST018 require user-supplied firmware under `%USERPROFILE%\.sc-snes\firmware` (e.g. `dsp3.rom` or `dsp3.program.rom` plus `dsp3.data.rom`). DSP-1 and DSP-2 use their command implementations unless firmware is provided. Sufami Turbo mini-cartridges need a 256 KiB stbios.bin in the firmware directory or an embedded BIOS. Choose **File → Open Sufami Turbo pair** for a second cartridge. Open a monochrome .gb or .sgb file to use the built-in four-shade, one-player Super Game Boy host. Optional SGB.sfc or SGB2.sfc firmware is experimental. See COMPATIBILITY.md for test coverage. Timing, graphics and sound are approximate. No games are included.

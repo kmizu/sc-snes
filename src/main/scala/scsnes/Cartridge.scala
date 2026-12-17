@@ -12,12 +12,12 @@ enum Mapping(val header: Int):
   case ExHiROM extends Mapping(0x40ffc0)
 
 final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmwareDir: Option[Path],
-    val turbo: Option[SufamiTurbo] = None, val bs: Option[BsMedia] = None):
+    val turbo: Option[SufamiTurbo] = None, val bs: Option[BsMedia] = None, val gb: Option[GbMedia] = None):
   private val mcc = bs.exists(_.mcc)
   val pack = bs.flatMap(_.pack)
   def channels: Path = firmwareDir.getOrElse(NecFirmware.home).resolve("satellaview")
   private val h = mapping.header
-  val title = turbo.fold(new String(rom, h, if bs.exists(_.direct.isDefined) then 16 else 21, Charset.forName("Windows-31J")).trim)(_.title)
+  val title = gb.map(_.title).getOrElse(turbo.fold(new String(rom, h, if bs.exists(_.direct.isDefined) then 16 else 21, Charset.forName("Windows-31J")).trim)(_.title))
   val region = if mcc || turbo.isDefined then 0 else rom(h + 25) & 255
   val pal = (region >= 2 && region <= 12) || region == 17
   val chip = if mcc || turbo.isDefined then 0 else rom(h + 22) & 255
@@ -54,9 +54,10 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
     firmware <- NecFirmware.load(board,dir)
   yield firmware
   private val seta = necBoard.exists(_.seta)
-  val supported = armFirmware.nonEmpty || necFirmware.nonEmpty || chip <= 2 || cx4 || spc7110 || rtc.nonEmpty || obc1 || sdd1 || superFx || sa1 || dsp1 || dsp2
+  val supported = gb.nonEmpty || armFirmware.nonEmpty || necFirmware.nonEmpty || chip <= 2 || cx4 || spc7110 || rtc.nonEmpty || obc1 || sdd1 || superFx || sa1 || dsp1 || dsp2
   val hardware =
-    if mcc then "Satellaview BS-X"
+    if gb.nonEmpty then (if gb.get.second then "Super Game Boy 2" else "Super Game Boy")
+    else if mcc then "Satellaview BS-X"
     else if bs.nonEmpty then (if sa1 then "SA-1" else mapping.toString) + " + BS Memory"
     else if turbo.nonEmpty then "Sufami Turbo"
     else if st018 then "ST018"
@@ -72,8 +73,8 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
     else if dsp2 then "DSP-2"
     else if necBoard.nonEmpty then necBoard.get.file.toUpperCase(Locale.ROOT)
     else mapping.toString
-  def clockDirty: Boolean = rtc.exists(_.dirty) || epson.exists(_.dirty)
-  val battery = mcc || st018 || turbo.exists(_.ram.nonEmpty) || seta || spc7110 || rtc.nonEmpty || obc1 || chip == 2 || chip == 5 || chip == 0x15 || chip == 0x1a || chip == 0x35 || chip == 0x45
+  def clockDirty: Boolean = gb.flatMap(_.rtc).exists(_.dirty) || rtc.exists(_.dirty) || epson.exists(_.dirty)
+  val battery = gb.exists(_.battery) || mcc || st018 || turbo.exists(_.ram.nonEmpty) || seta || spc7110 || rtc.nonEmpty || obc1 || chip == 2 || chip == 5 || chip == 0x15 || chip == 0x1a || chip == 0x35 || chip == 0x45
   private val exponent =
     if mcc then 5
     else if seta then 2
@@ -82,8 +83,8 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
       val size = rom(h-3) & 255
       if rom(h+26) == 0x33 && size >= 5 && size <= 7 then size else 5
     else rom(h + 24) & 255
-  val ram = turbo.fold(new Array[Byte](if exponent >= 1 && exponent <= 8 then 1024 << exponent else 0))(_.ram)
-  val id: String = turbo.fold(Cartridge.digest(rom))(_.id)
+  val ram = gb.map(_.ram).getOrElse(turbo.fold(new Array[Byte](if exponent >= 1 && exponent <= 8 then 1024 << exponent else 0))(_.ram))
+  val id: String = gb.map(_.id).getOrElse(turbo.fold(Cartridge.digest(rom))(_.id))
   private val saves = turbo.fold(if battery && ram.nonEmpty then List((id,0,ram.length)) else Nil)(_.saves)
 
   // Mirror the last, smaller ROM chip separately on non-power-of-two boards.
@@ -112,7 +113,8 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
 
   def ramIndex(bank: Int, low: Int): Int =
     val b = bank & 127
-    if turbo.nonEmpty then turbo.get.ramIndex(bank,low)
+    if gb.nonEmpty then -1
+    else if turbo.nonEmpty then turbo.get.ramIndex(bank,low)
     else if ram.isEmpty || seta || spc7110 || obc1 || sdd1 then -1
     else if mapping == Mapping.LoROM && b >= 0x70 && low < 0x8000 then
       ((b << 15) | low) & (ram.length - 1)
@@ -134,6 +136,12 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
         require(Files.size(file) == length, "SRAM size")
         Files.readAllBytes(file).copyToArray(ram,start,length)
 
+    gb.flatMap(_.rtc).foreach { r =>
+      val timeFile = dir.resolve(id+".rtc")
+      if Files.exists(timeFile) then
+        require(Files.size(timeFile) == 17,"GB RTC size")
+        r.restore(Files.readAllBytes(timeFile))
+    }
     epson.foreach { r =>
       val timeFile = dir.resolve(id + ".rtc")
       if Files.exists(timeFile) then
@@ -160,6 +168,10 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
       p.dirty = false
     }
     for (key,start,length) <- saves do persist(".srm",ram.slice(start,start+length),key)
+    gb.flatMap(_.rtc).filter(_.dirty).foreach { r =>
+      persist(".rtc",r.snapshot())
+      r.dirty = false
+    }
     epson.filter(_.dirty).foreach { r =>
       persist(".rtc",r.snapshot())
       r.dirty = false
@@ -173,11 +185,14 @@ object Cartridge:
   private[scsnes] def digest(data: Array[Byte]): String =
     java.util.HexFormat.of.formatHex(MessageDigest.getInstance("SHA-256").digest(data))
   private val limit = 8 * 1024 * 1024 + 512
-  private def supported(s: String) = s.endsWith(".smc") || s.endsWith(".sfc") || s.endsWith(".fig") || s.endsWith(".st") || s.endsWith(".bs")
+  private def supported(s: String) = s.endsWith(".smc") || s.endsWith(".sfc") || s.endsWith(".fig") || s.endsWith(".st") || s.endsWith(".bs") || s.endsWith(".gb") || s.endsWith(".sgb")
   def load(file: Path): Cartridge = load(file,NecFirmware.home)
   def load(file: Path,firmwareDir: Path): Cartridge =
     val (bytes,name) = read(file)
-    parse(bytes,Some(firmwareDir),name.endsWith(".bs"))
+    if name.endsWith(".gb") || name.endsWith(".sgb") then
+      val (bios,game) = SuperGameBoy.load(bytes,firmwareDir)
+      new Cartridge(bios,Mapping.LoROM,Some(firmwareDir),gb=Some(game))
+    else parse(bytes,Some(firmwareDir),name.endsWith(".bs"))
   def pair(first: Path,second: Path,firmwareDir: Path = NecFirmware.home): Cartridge =
     val base = normalize(read(first)._1)
     val other = normalize(read(second)._1)

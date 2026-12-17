@@ -1,0 +1,52 @@
+package scsnes
+
+import java.nio.file.{Files,Path}
+
+private[scsnes] object SuperGameBoy:
+  def load(bytes: Array[Byte],dir: Path): (Array[Byte],GbMedia) =
+    val second = Files.isRegularFile(dir.resolve("SGB2.sfc"))
+    val base = if second then "SGB2" else "SGB"
+    val firmware = dir.resolve(base+".sfc")
+    val boot = dir.resolve(base+".boot.rom")
+    def binary(path: Path,sizes: Int*): Array[Byte] =
+      require(sizes.contains(Files.size(path).toInt),s"$path size")
+      Files.readAllBytes(path)
+    val media = new GbMedia(bytes,second,Option.when(Files.isRegularFile(boot))(binary(boot,256)))
+    val bios = if Files.isRegularFile(firmware) then binary(firmware,0x40000,0x80000,0x100000) else SgbBios.image()
+    (bios,media)
+
+private[scsnes] final class SuperGameBoy(media: GbMedia,pal: Boolean) extends Expansion:
+  private val master = if pal then 21281370 else 21477272
+  private val source = if media.second then 20971520 else master
+  private val rates = Array(4,5,7,9)
+  private var control = 0
+  private var phase = 0L
+  private var block = 0
+  private var bridge = new Icd2
+  var gb = new GameBoy(media,bridge)
+  def irq = false
+  def readHost(addr: Int,dma: Boolean): Int =
+    if (addr & 0x40e000) == 0x6000 then bridge.read(addr) else -1
+  def writeHost(addr: Int,v: Int): Unit =
+    if (addr & 0x40e000) == 0x6000 then
+      if (addr & 0x780f) == 0x6003 then
+        if v >= 128 && control < 128 then
+          bridge = new Icd2
+          gb = new GameBoy(media,bridge)
+          phase = 0
+          block = if media.boot.isDefined then 6 else 0
+        control = v
+      bridge.write(addr,v)
+  def run(clocks: Int): Unit =
+    if control >= 128 then
+      phase += clocks.toLong*source
+      val period = rates(control & 3).toLong*master
+      while phase >= 4*period do
+        val start = gb.clocks
+        if block < 6 || (media.boot.isEmpty && start < 25L*70224) then
+          if block < 6 && start >= (1L+4*block)*70224 then
+            bridge.header(media.bytes,block)
+            block += 1
+          gb.cycle()
+        else gb.cpu.step()
+        phase -= (gb.clocks-start)*period

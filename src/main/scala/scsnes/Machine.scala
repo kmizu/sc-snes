@@ -24,7 +24,8 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     else receiver = null
   connectReceiver(false)
   val expansion: Expansion =
-    if cart.armFirmware.nonEmpty then new St018(cart,cart.armFirmware.get)
+    if cart.gb.nonEmpty then new SuperGameBoy(cart.gb.get,cart.pal)
+    else if cart.armFirmware.nonEmpty then new St018(cart,cart.armFirmware.get)
     else if cart.necFirmware.nonEmpty then new NecDsp(cart,cart.necFirmware.get)
     else if cart.cx4 then new Cx4(cart)
     else if cart.spc7110 then new Spc7110(cart)
@@ -481,7 +482,14 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     audioPosition = end
     val quota = (audioClock / clock).toInt
     audioClock %= clock
+    val start = apu.dsp.samples
     apu.run(quota)
+    if cart.gb.nonEmpty then
+      val sgb = expansion.asInstanceOf[SuperGameBoy]
+      var sample = start
+      while sample < apu.dsp.samples do
+        sgb.gb.sound.mix(apu.dsp.pcm,sample*4)
+        sample += 1
 
 
   private var sliceStart = 0

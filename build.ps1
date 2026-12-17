@@ -64,6 +64,14 @@ try {
         Get-CheckedRomFile 'https://raw.githubusercontent.com/hendersa/BeagleSatellaviewTestRom/d3de8564e4c46db83116f7c2926ca61e42b90a77/prebuilt/BeagleSatellaTest.sfc' "$path/BeagleSatellaTest.sfc" '32336911151FD75F203F56705F58ADF6AE8AA89F29A058418F19495285BCF8C4'
         Get-CheckedRomFile 'https://raw.githubusercontent.com/Krokodyl/bsdemo-mpack/0ff55cce8f0ca0807bad3911b7fbf9d0dc84f9fe/bs-demo-mpack.bs' "$path/bs-demo-mpack.bs" 'DB601CF9527CEA82E416DAD17F017E0068F0418396F5463D6301FBA3307CF7CE'
         $tasks += 'Test / runMain scsnes.HardwareChecks'
+        $path = Join-Path $romdir 'sgb'
+        New-Item -ItemType Directory -Path $path -Force | Out-Null
+        $base = 'https://raw.githubusercontent.com/retrio/gb-test-roms/c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15'
+        foreach ($line in Get-Content project/sgb.sha256) {
+            $hash,$relative = $line -split '  ',2
+            Get-CheckedRomFile "$base/$relative" "$path/$($relative.Replace('/','-'))" $hash
+        }
+        $tasks += 'Test / runMain scsnes.SgbChecks'
         $path = Join-Path $romdir 'ppu'
         New-Item -ItemType Directory -Path $path -Force | Out-Null
         $base = 'https://raw.githubusercontent.com/rmstdope/snes-test-roms/17b401c2695b54f2dff35e0bca6995217181f100'

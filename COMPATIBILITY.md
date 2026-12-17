@@ -23,9 +23,14 @@
 | OBC1 / S-RTC | スプライト属性の詰め込み、作業領域切替、時刻の読み書き、うるう日と再起動後の復元 | 実ゲーム、無効な日時、時計の発振誤差や PC の時刻変更 |
 | スーファミターボ | 合成 BIOS から 65C816 が A を起動して B を読み、両方の SRAM に書き込む。単独・結合・ZIP・入れ替え・同一タイトルのセーブ分離と EXE への 2 本指定 | 実 BIOS と市販ミニカセットの組み合わせは未検証。BIOS 単体の起動は対象外 |
 | サテラビュー / BS-X | 合成 BIOS とパック間の実行切替、MCC の 4 ページと上下バンク、512 KiB PSRAM、32 KiB SRAM、Type 1 フラッシュの識別・書き込み・消去・保存、LoROM / HiROM / SA-1 のデータパック、時刻と 2 系統の受信、キューあふれ、DMA、単体 EXE からの SRAM 保存 | 市販 BIOS・実ゲームは未検証。MCC の IRQ、Type 2 専用コマンド、書き込み時間、シリアル通信、サウンドリンク音声は未再現。受信間隔は近似 |
+| スーパーゲームボーイ | 公開診断 6 本を 65C816 と SM83 の両方で実行。ICD2 のパケット・4 行バッファ・4 人分の入力ポート、1P の 8 ボタン、MBC1 / 2 / 3 / 5、RTC と SRAM、LCD の表示位置、ステレオの分離、合成 BIOS と GB 起動 ROM、単体 EXE | 実 BIOS・市販ソフトは未検証。内蔵ホストは単色 4 階調で 1 人用。専用背景枠や色指定には対応しない。LCD 転送時間、実機の起動時刻、STOP、競合、音質には近似が残る。通信ケーブルや振動は未対応 |
 | Windows 配布版 | 日英切替、ポーズ、コントローラ画面。Java が PATH にない状態で単体 EXE を起動、公開 ROM の指定起動と終了、展開先の削除 | 実機の画面・スピーカー・USB の確認は手動 |
 
-DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。スーパーゲームボーイなどは未対応。
+DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。
+
+[スーパーゲームボーイの単体テスト](src/test/scala/scsnes/SgbSuite.scala) では独自の 65C816 プログラムが GB 側をリセットから解放し、ICD2 の $7800 から WRAM に 320 バイトずつ転送した後、垂直帰線期間に VRAM を更新する。SM83 のプログラムが読み取った入力はセーブデータで照合する。[公開診断の検査](src/test/scala/scsnes/SgbChecks.scala) では合格表示を目視した 256×224 の画面を基準にし、`mem_timing-2` と `dmg_sound` は診断 ROM 自身が RAM に書いた結果も検査する。音源 12 項目は CPU から観測できる振る舞いを検査する。アナログ波形の一致は検査しない。
+
+設計の参考にした資料は [Fullsnes の ICD2](https://problemkaputt.de/fullsnes.htm)、[Pan Docs の命令表](https://github.com/gbdev/pandocs/blob/master/src/CPU_Instruction_Set.md)、[SGB のコマンド送信](https://github.com/gbdev/pandocs/blob/master/src/SGB_Command_Packet.md)、[起動時の状態](https://github.com/gbdev/pandocs/blob/master/src/Power_Up_Sequence.md)、[音源の詳細](https://github.com/gbdev/pandocs/blob/master/src/Audio_details.md)、[SameBoy のヘッダ送信処理](https://github.com/LIJI32/SameBoy/blob/master/BootROMs/sgb_boot.asm)。ホスト側の内蔵プログラムと GB 側の処理は Scala 3 で実装し、市販ファームウェアを同梱しない。
 
 [サテラビューのテスト](src/test/scala/scsnes/SatellaviewSuite.scala) では、実 BIOS も放送データも使わず、合成した 65C816 プログラムと受信パケットを使う。メモリ配置は [ares の MCC](https://github.com/ares-emulator/ares/blob/master/ares/sfc/coprocessor/mcc/mcc.cpp) と [SA-1 の ROM バンク選択](https://github.com/ares-emulator/ares/blob/master/ares/sfc/coprocessor/sa1/rom.cpp)、フラッシュの操作とキューは [Fullsnes](https://problemkaputt.de/fullsnes.htm#snescartsatellaviewsatellitereceiverminiflashcard) を参考にした。ローカル放送ファイルの命名とチャンネル 0 の時刻形式は [Snes9x の BS-X 処理](https://github.com/snes9xgit/snes9x/blob/master/bsx.cpp) に合わせた。ファイルの先頭と末尾からステータスを生成し、毎秒約 600 フレーム（1 フレーム 22 バイト）で供給する。受信機の有無と B バスの読み書きはゲーム本体のマッパーから独立させている。
 

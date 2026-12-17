@@ -1,0 +1,40 @@
+package scsnes
+
+import java.nio.file.Path
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+
+/** Exercise both CPUs through the real cartridge bus. Screen hashes include
+  * the diagnostic's own PASS/FAIL text, as well as the position of every tile. */
+object SgbChecks:
+  def main(args: Array[String]): Unit =
+    val root = Path.of("target/rom-tests/sgb")
+    val tests = Seq(
+      ("cpu_instrs-cpu_instrs",3300,"fa90dc359b282101182052852edb80f029d18da3975e736b92dbde5942b865b6"),
+      ("instr_timing-instr_timing",300,"72e4155dd8cf196930b1c3f1034d6c7dcd4046cb9a7d9794b87974bab2515b0b"),
+      ("mem_timing-mem_timing",300,"4b81499f4de0412425ffc1e21c3acd90753f306c6a40079b131f7710cd3c31f6"),
+      ("mem_timing-2-mem_timing",300,"346afab745a6120cb05aa0e0f7b8c1da983c4d9c71885ba6c147e54253027533"),
+      ("halt_bug",300,"6480ab2f6998bce7e4dc4f83c1a47f178aec0afbd193243440330d94c726e9fb"),
+      ("dmg_sound-dmg_sound",2300,"25cfff74e11434e90273752a90ebac016f55e7a00b96be15c6dad3987950b3bb"))
+    for (name,end,expected) <- tests do
+      val game = Cartridge.load(root.resolve(name+".gb"))
+      val m = new Machine(game)
+      val adapter = m.expansion.asInstanceOf[SuperGameBoy]
+      var frame = 0
+      while frame < end do
+        m.frame(frame >= end-2)
+        frame += 1
+      require(!adapter.gb.cpu.locked && adapter.gb.clocks >= 70000L*end,name)
+      val p = m.ppu
+      require(p.width == 256 && p.rows == 224,name)
+      val image = ByteBuffer.allocate(256*224*4)
+      for y <- 0 until 224; x <- 0 until 256 do image.putInt(p.pixels(y*512+x))
+      val actual = Cartridge.digest(image.array())
+      require(actual == expected,s"$name SNES output $actual")
+      if game.ram.nonEmpty then
+        val s = game.ram
+        require(s.take(4).sameElements(Array[Byte](0,-34,-80,97)),name)
+        val text = new String(s,4,500,StandardCharsets.US_ASCII).takeWhile(_ != 0)
+        val count = if name.startsWith("dmg_sound") then 12 else 3
+        require(text.contains("Passed") && (1 to count).forall(i => text.contains(f"$i%02d:ok")),text)
+      println(s"SGB $name PASS screen verified after $end SNES frames")

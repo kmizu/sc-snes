@@ -112,6 +112,51 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(0x4302),4)
     assertEquals(m.read(0x4305),0)
   }
+  test("latched horizontal counter counts both long dots except on the short line") {
+    for length <- List(1360,1364,1368) do
+      val dots = (0 until length).map(Ppu.dot(_,length == 1360))
+      assertEquals(dots.last,if length == 1368 then 340 else 339)
+      assertEquals(dots.distinct,(0 to dots.last).toIndexedSeq)
+      for (dot,clocks) <- dots.groupBy(identity) do
+        assertEquals(clocks.size,if length > 1360 && (dot == 323 || dot == 327) then 6 else 4)
+  }
+
+  test("auto-read strobe, sampling, partial results and 4224-clock busy interval") {
+    val pads = Array(0xab50,0xc300,0x2280,0,0,0x7ff0,0,0)
+    val ports = Array.tabulate(2)(new ControllerPort(pads,_))
+    ports.foreach(_.kind = DeviceKind.Multitap)
+    val io = Array.fill(0x400)(0xff)
+    val joy = new JoypadReader(ports,io)
+    def result = (0x218 until 0x220 by 2).map(i => io(i)+256*io(i+1)).toList
+    val start = 225*1364 + 298
+    joy.start(225*1364,2)
+    joy.advance(start-1)
+    assert(!joy.busy)
+    assertEquals(result,List.fill(4)(65535))
+    joy.advance(start)
+    assert(joy.busy && joy.strobe)
+    assertEquals(result,List.fill(4)(0))
+    joy.advance(start+128)
+    assert(!joy.strobe)
+    pads(0) = 0
+    joy.advance(start+383)
+    assertEquals(result,List.fill(4)(0))
+    val expected = List(0xab50,0xc300,0x7ff0,0x2280)
+    for bit <- 1 to 16 do
+      val time = start+128+bit*256
+      joy.advance(time-1)
+      assert(joy.busy)
+      assertEquals(result,expected.map(_ >> (17-bit)))
+      joy.advance(time)
+      assertEquals(result,expected.map(_ >> (16-bit)))
+    assert(!joy.busy)
+    io(0x200) = 0
+    joy.start(225*1364,2)
+    joy.advance(start+5000)
+    assert(!joy.busy && !joy.strobe)
+    assertEquals(result,expected)
+  }
+
   test("PAL clock, joypad shift order, auto-read and opposing directions") {
     val m = new Machine(Cartridge.parse(rom(pal=true)))
     assertEquals(m.lines,312)

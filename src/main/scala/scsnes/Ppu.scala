@@ -363,6 +363,12 @@ final class Ppu(pal: Boolean):
     if wideFrame && lineWidth == 256 then doubleLine(start)
 
 object Ppu:
+  // Dots 323 and 327 occupy six clocks except on the short NTSC line.
+  private[scsnes] def dot(clock: Int,shortLine: Boolean): Int =
+    if shortLine || clock < 1296 then clock >> 2
+    else if clock < 1314 then (clock-2) >> 2
+    else (clock-4) >> 2
+
   private val colors = Array.tabulate(16,32768) { (brightness, c) =>
     def level(shift: Int) = (((c >> shift) & 31)*brightness*255+232)/465
     0xff000000 | (level(0) << 16) | (level(5) << 8) | level(10)

@@ -40,7 +40,7 @@ final class Machine(val cart: Cartridge) extends Bus:
   private var audioClock = 0L
   private var aluCycles, aluShift, busCycles = 0
   private var dividing = false
-  private var strobe, nmiFlag, irqFlag, inDma = false
+  private var nmiFlag, irqFlag, inDma = false
   private val pattern = Array(Array(0),Array(0,1),Array(0,0),Array(0,0,1,1),
     Array(0,1,2,3),Array(0,1,0,1),Array(0,0),Array(0,0,1,1))
   private val transfer = Array.fill(8)(false)
@@ -50,7 +50,14 @@ final class Machine(val cart: Cartridge) extends Bus:
     io(i+1) = (v >> 8) & 255
   private def vblank = line > ppu.height
   private def hblank = elapsed < 4 || elapsed >= 1096
-  private def autoBusy = (io(0x200) & 1) != 0 && line >= ppu.height+1 && line < ppu.height+4
+  private val joy = new JoypadReader(ports,io)
+  // Align the first 224-line field's automatic read to H=74.5.
+  private var fieldPhase = 2
+  private var shortLine = false
+  private def hdot = Ppu.dot(elapsed,shortLine)
+  private var lineStart = 0
+  private def syncJoy(): Unit =
+    joy.advance(lineStart+elapsed+waitClocks+(if inDma then 0 else busCycles*6))
   // The 5A22 shifts one bit per CPU cycle. A read sees the value before
   // that cycle's shift, so software can observe a partial product or quotient.
   private def mathCycle(): Unit =
@@ -113,25 +120,9 @@ final class Machine(val cart: Cartridge) extends Bus:
       val index = cart.ramIndex(bank,lo)
       if index >= 0 then cart.ram(index) = v.toByte
 
-  private def latch(): Unit =
-    ports(0).latch()
-    ports(1).latch()
-  private def autoRead(): Unit =
-    latch()
-    var i = 0
-    while i < 2 do
-      var a, b, bit = 0
-      while bit < 16 do
-        val pair = ports(i).read(false,io(0x201))
-        a = (a << 1) | (pair & 1)
-        b = (b << 1) | (pair >> 1)
-        bit += 1
-      put(0x218+2*i,a)
-      put(0x21c+2*i,b)
-      i += 1
   private def readIO(reg: Int): Int = reg match
     case 0x2137 if io(0x201) < 128 => busValue
-    case r if r >= 0x2134 && r <= 0x213f => ppu.read(r & 63,elapsed/4,line,busValue)
+    case r if r >= 0x2134 && r <= 0x213f => ppu.read(r & 63,hdot,line,busValue)
     case r if r >= 0x2140 && r <= 0x217f =>
       syncAudioPort()
       apu.output(r & 3)
@@ -141,8 +132,9 @@ final class Machine(val cart: Cartridge) extends Bus:
       b
     case 0x2800 if cart.rtc.isDefined => (busValue & 0xf0) | cart.rtc.get.read()
     case 0x4016 | 0x4017 =>
+      syncJoy()
       val i = reg & 1
-      val b = ports(i).read(strobe,io(0x201))
+      val b = ports(i).read(joy.strobe,io(0x201))
       (busValue & 0xc0) | (if i == 1 then 28 else busValue & 60) | b
     case 0x4210 =>
       val b = nmiFlag
@@ -154,9 +146,13 @@ final class Machine(val cart: Cartridge) extends Bus:
       cpu.irq = false
       (busValue & 127) | (if b then 128 else 0)
     case 0x4212 =>
-      (if vblank then 128 else 0) | (if hblank then 64 else 0) | (if autoBusy then 1 else 0) | (busValue & 62)
+      syncJoy()
+      (if vblank then 128 else 0) | (if hblank then 64 else 0) | (if joy.busy then 1 else 0) | (busValue & 62)
     case 0x4213 => io(0x201)
-    case r if r >= 0x4214 && r <= 0x421f || r >= 0x4300 && r < 0x4380 => io(r & 1023)
+    case r if r >= 0x4218 && r <= 0x421f =>
+      syncJoy()
+      io(r & 1023)
+    case r if r >= 0x4214 && r <= 0x4217 || r >= 0x4300 && r < 0x4380 => io(r & 1023)
     case _ => busValue
 
   private def writeIO(reg: Int, v: Int): Unit = reg match
@@ -172,10 +168,11 @@ final class Machine(val cart: Cartridge) extends Bus:
     case 0x2183 => waddr = (waddr & 65535) | ((v & 1) << 16)
     case 0x2801 => cart.rtc.foreach(_.write(v))
     case 0x4016 =>
-      if strobe && (v & 1) == 0 then latch()
-      strobe = (v & 1) != 0
+      syncJoy()
+      joy.write((v & 1) != 0)
     case r if r >= 0x4300 && r < 0x4380 => io(r & 1023) = v
     case r if r >= 0x4200 && r <= 0x420d =>
+      if r <= 0x4201 then syncJoy()
       val prev = io(r & 1023)
       io(r & 1023) = v
       r match
@@ -184,7 +181,7 @@ final class Machine(val cart: Cartridge) extends Bus:
           if (v & 48) == 0 then
             irqFlag = false
             cpu.irq = false
-        case 0x4201 => if (prev & 128) > (v & 128) then ppu.latch(elapsed/4,line)
+        case 0x4201 => if (prev & 128) > (v & 128) then ppu.latch(hdot,line)
         case 0x4203 =>
           put(0x216,0)
           if aluCycles == 0 then
@@ -343,14 +340,16 @@ final class Machine(val cart: Cartridge) extends Bus:
     val long = cart.pal && interlace && ppu.oddField
     fieldClocks = 1364*fieldLines + (if short then -4 else if long then 4 else 0)
     audioLimit = fieldClocks
+    lineStart = 0
     while line < fieldLines do
-      val length = if short && line == 240 then 1360 else if long && line == 311 then 1368 else 1364
+      shortLine = short && line == 240
+      val length = if shortLine then 1360 else if long && line == 311 then 1368 else 1364
       sliceStart = 0
       elapsed += 40 // WRAM refresh
       if line == ppu.height+1 then
         nmiFlag = true
         if (io(0x200) & 128) != 0 then cpu.nmi = true
-        if (io(0x200) & 1) != 0 then autoRead()
+        joy.start(lineStart,fieldPhase)
         ppu.vblank()
       val mode = io(0x200) & 48
       val irqAt = if mode == 32 then 0 else (word(0x207) & 511)*4
@@ -379,7 +378,10 @@ final class Machine(val cart: Cartridge) extends Bus:
       // Keep that partial line, just as we keep the CPU's clock debt.
       audioPosition -= length
       audioLimit -= length
+      lineStart += length
+      joy.advance(lineStart)
       line += 1
+    fieldPhase = (fieldPhase+fieldClocks)&255
 
   io(0x201) = 255
   io(0x202) = 255

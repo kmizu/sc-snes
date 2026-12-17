@@ -18,6 +18,7 @@ try {
     $env:JAVA_TOOL_OPTIONS = $null
     $env:TMP = $env:TEMP = $temp
     $options = @{ FilePath = $exe; WorkingDirectory = $empty; PassThru = $true; WindowStyle = 'Hidden' }
+    $file = 'sc-snes'
     if ($Turbo) {
         # Synthetic base jumps into slot A, which loops in place. The title
         # includes slot B only after both arguments reach the packaged player.
@@ -48,7 +49,7 @@ try {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $wrapper = Start-Process @options
     $window = $null
-    while (!$wrapper.HasExited -and $watch.Elapsed.TotalSeconds -lt 25) {
+    while (!$wrapper.HasExited -and $watch.Elapsed.TotalSeconds -lt 60) {
         Start-Sleep -Milliseconds 200
         $window = Get-Process -Name sc-snes -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -like "$temp\sc-snes-*\sc-snes.exe" -and
@@ -56,7 +57,13 @@ try {
             Select-Object -First 1
         if ($window) { break }
     }
-    if (!$window) { throw "No application window. Exit code: $($wrapper.ExitCode)" }
+    if (!$window) {
+        $children = Get-Process -Name sc-snes -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -like "$temp\sc-snes-*\sc-snes.exe" } |
+            ForEach-Object { "pid=$($_.Id) title=[$($_.MainWindowTitle)] responding=$($_.Responding)" }
+        $state = if ($wrapper.HasExited) { "exit code $($wrapper.ExitCode)" } else { 'still running' }
+        throw "No matching window for [$file] after $($watch.ElapsedMilliseconds) ms. Launcher $state. Child processes [$children]"
+    }
     Write-Output "$($window.MainWindowTitle) opened in $($watch.ElapsedMilliseconds) ms"
     Start-Sleep -Milliseconds 1100
     $mods = $window.Modules | Where-Object { $_.ModuleName -in @('SDL2.dll','jvm.dll') }

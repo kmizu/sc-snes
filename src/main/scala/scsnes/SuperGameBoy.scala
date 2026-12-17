@@ -27,10 +27,18 @@ private[scsnes] final class SuperGameBoy(media: GbMedia,pal: Boolean,hostApu: Sp
   private var bridge = new Icd2
   var gb = new GameBoy(media,bridge)
   private var selection = SgbPalette.Game
+  private var duplicateB = false
+  def palettesEnabled: Boolean = media.builtinHost && (bridge.host == null || bridge.host.palettesEnabled)
+  def controlsEnabled: Boolean = media.builtinHost && (bridge.host == null || bridge.host.controlsEnabled)
+  def yAsB: Boolean = duplicateB
+  def yAsB_=(value: Boolean): Unit =
+    if controlsEnabled then duplicateB = value
+  def mapButtons(mask: Int): Int =
+    if duplicateB && (mask & 0x4000) != 0 then mask | 0x8000 else mask
   def palette: SgbPalette = if bridge.host == null then selection else bridge.host.playerPalette
   def selectPalette(value: SgbPalette): Unit =
-    selection = value
     if bridge.host != null then bridge.host.playerPalette = value
+    else if media.builtinHost then selection = value
   def present(ppu: Ppu): Unit =
     if bridge.host != null then bridge.host.present(ppu)
     else if media.builtinHost && !media.enhanced then selection.applyTo(ppu)

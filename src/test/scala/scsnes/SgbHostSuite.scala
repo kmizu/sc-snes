@@ -45,6 +45,18 @@ class SgbHostSuite extends munit.FunSuite:
         link.scanline(y,line)
       update()
 
+  test("Retail OBJ_TRN leaves the LCD, OAM and following commands intact"):
+    val s = new Screen
+    s.send(0,0,0,31,0)
+    s.p.oam(0) = 77
+    val before = s.p.oam.clone()
+    s.send(24,1)
+    s.lcd(Array.fill(5760)(255))
+    assert(s.p.oam.sameElements(before))
+    assertEquals(s.rgb(48,183),0xff0000)
+    s.send(0,0,0,224,3)
+    assertEquals(s.rgb(48,183),0x00ff00)
+
   test("PAL_PRI yields on the next color or attribute packet, never on masks or priority alone"):
     for id <- (0 to 7) ++ Seq(10,22) do
       val s = new Screen

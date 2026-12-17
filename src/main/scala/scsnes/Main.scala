@@ -117,7 +117,10 @@ class Player extends Application:
         while now >= due do
           for i <- m.pads.indices do
             val pad = usb.flatMap(_.device(i)).fold(0)(_.mask)
-            m.pads(i) = if stage.isFocused then Buttons.clean(pad | (if i == 0 then keys else 0)) else 0
+            val mask = if stage.isFocused then Buttons.clean(pad | (if i == 0 then keys else 0)) else 0
+            m.pads(i) = m.expansion match
+              case sgb: SuperGameBoy => sgb.mapButtons(mask)
+              case _ => mask
           m.frame()
           if !muted then audio.foreach(_.play(m.apu.dsp))
           due += m.frameNanos
@@ -390,11 +393,12 @@ class Player extends Application:
       resize()
     }
     screen.getItems.addAll(item(tr("全画面","Full screen"),"F11")(stage.setFullScreen(!stage.isFullScreen)),pixel)
+    def builtinSgb = current.filter(_.cart.gb.exists(_.builtinHost)).map(_.expansion.asInstanceOf[SuperGameBoy])
     val palettes = new Menu(tr("スーパーゲームボーイの配色","Super Game Boy palette"))
     screen.getItems.add(palettes)
     screen.setOnShowing { _ =>
       palettes.getItems.clear()
-      val adapter = current.filter(_.cart.gb.exists(_.builtinHost)).map(_.expansion.asInstanceOf[SuperGameBoy])
+      val adapter = builtinSgb
       palettes.setVisible(adapter.nonEmpty)
       adapter.foreach { sgb =>
         val group = new ToggleGroup
@@ -407,6 +411,7 @@ class Player extends Application:
           val entry = new RadioMenuItem(label)
           entry.setToggleGroup(group)
           entry.setSelected(sgb.palette == choice)
+          entry.setDisable(choice != SgbPalette.Game && !sgb.palettesEnabled)
           entry.setOnAction(_ => sgb.selectPalette(choice))
           palettes.getItems.add(entry)
       }
@@ -454,6 +459,15 @@ class Player extends Application:
       current.foreach(_.connectReceiver(receiver.isSelected))
     }
     input.getItems.add(receiver)
+    val duplicate = new CheckMenuItem(tr("スーパーゲームボーイで Y も B として使う","Super Game Boy: also use Y as B"))
+    duplicate.setOnAction(_ => builtinSgb.foreach(_.yAsB = duplicate.isSelected))
+    input.getItems.add(duplicate)
+    input.setOnShowing { _ =>
+      val adapter = builtinSgb
+      duplicate.setVisible(adapter.nonEmpty)
+      duplicate.setSelected(adapter.exists(_.yAsB))
+      duplicate.setDisable(!adapter.exists(_.controlsEnabled))
+    }
     val locale = new Menu(tr("言語","Language"))
     def language(japanese: Boolean): Unit =
       ja = japanese

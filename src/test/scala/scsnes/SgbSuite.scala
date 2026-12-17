@@ -17,6 +17,32 @@ class SgbSuite extends munit.FunSuite:
     bytes(0x149) = size.toByte
     code(bytes,0x100,0x18,0xfe)
     bytes
+  test("ICON_EN gates player palette and button choices independently until unlocked") {
+    val data = rom()
+    data(0x146) = 3
+    data(0x14b) = 0x33
+    val s = new SuperGameBoy(new GbMedia(data,builtinHost=true),false,new Spc())
+    s.writeHost(0x6003,128)
+    val link = s.gb.link
+    def icons(bits: Int): Unit = link.host.packet(Array(0x71,bits).padTo(16,0),link)
+    icons(1)
+    s.selectPalette(SgbPalette.Green)
+    assertEquals(s.palette,SgbPalette.Game)
+    s.yAsB = true
+    assertEquals(s.mapButtons(0x4080),0xc080)
+    icons(2)
+    s.selectPalette(SgbPalette.Gray)
+    assertEquals(s.palette,SgbPalette.Gray)
+    s.yAsB = false
+    assert(s.yAsB)
+    icons(0)
+    s.yAsB = false
+    assertEquals(s.mapButtons(0x4080),0x4080)
+    icons(7)
+    icons(0)
+    assert(!s.controlsEnabled && !s.palettesEnabled)
+  }
+
   test("Game Boy palette selection survives ICD2 startup and leaves external firmware alone") {
     for builtin <- Seq(false,true) do
       val s = new SuperGameBoy(new GbMedia(rom(),builtinHost=builtin),false)
@@ -50,6 +76,13 @@ class SgbSuite extends munit.FunSuite:
       val p = m.ppu
       val changed = for y <- 0 until 224; x <- 0 until 256 if p.pixels(y*512+x) != p.pixels(0) yield (x,y)
       assertEquals(changed.toList,List((48,40)))
+      val sgb = m.expansion.asInstanceOf[SuperGameBoy]
+      for enabled <- Seq(true,false) do
+        sgb.yAsB = enabled
+        m.pads(0) = sgb.mapButtons(Buttons.mask(1))
+        m.frame(false)
+        m.frame(false)
+        assertEquals(c.ram(0) & 255,if enabled then 0xdd else 0xdf)
       for i <- Seq(8,0,2,3,7,6,4,5) do
         m.pads(0) = Buttons.mask(i)
         m.frame(false)

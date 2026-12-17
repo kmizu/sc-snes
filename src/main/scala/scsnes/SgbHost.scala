@@ -7,9 +7,14 @@ package scsnes
 private[scsnes] final class SgbHost(val sound: SgbSound = null,wram: Array[Byte] = null):
   private val command = new Array[Int](7*16)
   private var length, received, destination = 0
-  private var locked = false
+  private var disabledIcons = 0
+  def palettesEnabled: Boolean = (disabledIcons & 1) == 0
+  def controlsEnabled: Boolean = (disabledIcons & 2) == 0
   private var gamePriority = false
-  var playerPalette = SgbPalette.Game
+  private var selected = SgbPalette.Game
+  def playerPalette: SgbPalette = selected
+  def playerPalette_=(value: SgbPalette): Unit =
+    if palettesEnabled || value == SgbPalette.Game then selected = value
   private val attributes = new Array[Int](360)
   private val colors = Array.fill(4)(SgbHost.defaultColors).flatten
   private val system, files, transfer = new Array[Int](4096)
@@ -58,7 +63,7 @@ private[scsnes] final class SgbHost(val sound: SgbSound = null,wram: Array[Byte]
       else if (bank & 64) == 0 && pos < 0x2000 then wram(pos) = src(from+i).toByte
 
   def packet(data: Array[Int],link: Icd2): Unit =
-    if locked then return
+    if (disabledIcons & 4) != 0 then return
     if received == 0 then
       // SGB boot header blocks are independent messages, despite their
       // low three bits resembling multi-packet command lengths.
@@ -120,7 +125,7 @@ private[scsnes] final class SgbHost(val sound: SgbSound = null,wram: Array[Byte]
         request = id
         half = arg & 1
         capturing = false
-      case 0x0e => locked = (arg & 4) != 0
+      case 0x0e => disabledIcons = arg & 7
       case 0x0f => store(word(command,1) | (command(3) << 16),command,5,command(4).min(11))
       case 0x10 =>
         destination = word(command,1) | (command(3) << 16)
@@ -135,6 +140,7 @@ private[scsnes] final class SgbHost(val sound: SgbSound = null,wram: Array[Byte]
           wram(0xb7) = 1
       case 0x16 => applyFile(arg)
       case 0x17 => mask = arg & 3
+      case 0x18 => () // OBJ_TRN was removed before retail SGB firmware.
       case _ => ()
 
   def disabled(): Unit =

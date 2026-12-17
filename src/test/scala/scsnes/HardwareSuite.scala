@@ -456,3 +456,55 @@ class HardwareSuite extends munit.FunSuite:
       usb.close()
       pref.removeNode()
   }
+  test("5A22 partial products, quotient latency and divide-by-zero on slow and fast buses") {
+    val m = new Machine(Cartridge.parse(rom()))
+    def word(reg: Int) = m.read(reg) | (m.read(reg+1) << 8)
+    for speed <- Seq(0,1) do
+      m.write(0x420d,speed)
+      m.write(0x4202,0x81)
+      m.write(0x4203,3)
+      assertEquals(m.read(0x4216),0)
+      assertEquals(m.read(0x4216),3)
+      for _ <- 0 until 5 do m.read(0x808000)
+      assertEquals(m.read(0x4216),3)
+      assertEquals(word(0x4216),387)
+      assertEquals(word(0x4214),3)
+      m.write(0x4204,0x34)
+      m.write(0x4205,0x12)
+      m.write(0x4206,7)
+      for _ <- 0 until 15 do m.read(0x808000)
+      assertEquals(m.read(0x4216),0x1234%14)
+      assertEquals(word(0x4214),0x1234/7)
+      assertEquals(word(0x4216),0x1234%7)
+      m.write(0x4206,0)
+      for _ <- 0 until 16 do m.read(0x808000)
+      assertEquals(word(0x4214),65535)
+      assertEquals(word(0x4216),0x1234)
+  }
+  test("DMA cannot use WRAM and its sequential data port together, including mirrors") {
+    for bank <- Seq(0,0x80,0x7e,0x7f); direction <- Seq(0,128) do
+      val m = new Machine(Cartridge.parse(rom()))
+      val source = (bank << 16) | 0x1700
+      m.write(source,66)
+      m.write(0,44)
+      Seq(direction,0x80,0,0x17,bank,1,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.write(0x420b,1)
+      assertEquals(m.read(0x2180),44)
+      assertEquals(m.read(source),if direction == 0 then 66 else 0)
+      assertEquals(m.read(0x4302),1)
+  }
+  test("HDMA direct and indirect tables run one-shot and repeating lines then terminate") {
+    for indirect <- Seq(false,true) do
+      val m = new Machine(Cartridge.parse(rom()))
+      val table = if indirect then Seq(2,0,3,0x82,1,3,0) else Seq(2,10,0x82,9,7,0)
+      table.zipWithIndex.foreach((v,i) => m.write(0x200+i,v))
+      Seq(10,9,7).zipWithIndex.foreach((v,i) => m.write(0x300+i,v))
+      Seq(if indirect then 64 else 0,0,0,2,126,0,0,126).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.ppu.palette(0) = 31
+      m.write(0x420c,1)
+      m.frame()
+      assertEquals(m.read(0x4308),table.length)
+      assertEquals(m.read(0x430a),0)
+      val top = (0 until 5).map(y => (m.ppu.pixels(512*y) >>> 16) & 255)
+      assert(top(0) == top(1) && top(1) > top(2) && top(2) > top(3) && top(3) == top(4),top.toString)
+  }

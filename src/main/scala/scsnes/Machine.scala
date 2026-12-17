@@ -32,6 +32,8 @@ final class Machine(val cart: Cartridge) extends Bus:
   private val io = Array.fill(0x400)(0)
   private var busValue, waddr, line, elapsed, waitClocks, hdma = 0
   private var audioClock = 0L
+  private var aluCycles, aluShift, busCycles = 0
+  private var dividing = false
   private var strobe, nmiFlag, irqFlag, inDma = false
   private val pattern = Array(Array(0),Array(0,1),Array(0,0),Array(0,0,1,1),
     Array(0,1,2,3),Array(0,1,0,1),Array(0,0),Array(0,0,1,1))
@@ -43,8 +45,25 @@ final class Machine(val cart: Cartridge) extends Bus:
   private def vblank = line > ppu.height
   private def hblank = elapsed < 4 || elapsed >= 1096
   private def autoBusy = (io(0x200) & 1) != 0 && line >= ppu.height+1 && line < ppu.height+4
+  // The 5A22 shifts one bit per CPU cycle. A read sees the value before
+  // that cycle's shift, so software can observe a partial product or quotient.
+  private def mathCycle(): Unit =
+    val q = word(0x214)
+    val r = word(0x216)
+    if dividing then
+      aluShift >>>= 1
+      val subtract = r >= aluShift
+      put(0x214,(q << 1) | (if subtract then 1 else 0))
+      if subtract then put(0x216,r-aluShift)
+    else
+      if (q & 1) != 0 then put(0x216,r+aluShift)
+      put(0x214,q >>> 1)
+      aluShift <<= 1
+    aluCycles -= 1
+
   private def tick(addr: Int): Unit =
     if !inDma then
+      busCycles += 1
       if (addr & 0x408000) != 0 then
         if addr < 0x800000 || (io(0x20d) & 1) == 0 then waitClocks += 2
       else if (addr & 0x6000) != 0x2000 then
@@ -65,10 +84,12 @@ final class Machine(val cart: Cartridge) extends Bus:
         if index >= 0 then cart.ram(index) & 255
         else if lo >= 0x8000 || (bank & 64) != 0 then cart.readRom(addr)
         else busValue
+    if aluCycles > 0 && !inDma then mathCycle()
     busValue
 
   override def write(addr: Int, value: Int): Unit =
     tick(addr)
+    if aluCycles > 0 && !inDma then mathCycle()
     val bank = addr >>> 16
     val lo = addr & 65535
     val v = value & 255
@@ -150,11 +171,19 @@ final class Machine(val cart: Cartridge) extends Bus:
             irqFlag = false
             cpu.irq = false
         case 0x4201 => if (prev & 128) > (v & 128) then ppu.latch(elapsed/4,line)
-        case 0x4203 => put(0x216,io(0x202)*v); put(0x214,v)
+        case 0x4203 =>
+          put(0x216,0)
+          if aluCycles == 0 then
+            dividing = false
+            aluCycles = 8
+            aluShift = v
+            put(0x214,(v << 8) | io(0x202))
         case 0x4206 =>
-          val dividend = word(0x204)
-          put(0x214,if v == 0 then 65535 else dividend/v)
-          put(0x216,if v == 0 then dividend else dividend%v)
+          put(0x216,word(0x204))
+          if aluCycles == 0 then
+            dividing = true
+            aluCycles = 16
+            aluShift = v << 16
         case 0x420b => if !inDma then dma(v)
         case _ => ()
     case _ => ()
@@ -166,8 +195,15 @@ final class Machine(val cart: Cartridge) extends Bus:
     val lo = source & 65535
     val blocked = (source & 0x400000) == 0 && (
       (lo & 0xff00) == 0x2100 || (lo & 0xffe0) == 0x4200 || (lo & 0xff80) == 0x4300)
-    if (io(c) & 128) == 0 then write(port,if blocked then 0 else read(source))
-    else if !blocked then write(source,read(port))
+    // WRAM's sequential port cannot run concurrently with its A-bus pins.
+    val wramConflict = port == 0x2180 &&
+      ((source >>> 17) == 0x3f || ((source & 0x400000) == 0 && lo < 8192))
+    if (io(c) & 128) == 0 then
+      val data = if blocked then 0 else read(source)
+      if !wramConflict then write(port,data)
+    else
+      val data = if wramConflict then 0 else read(port)
+      if !blocked then write(source,data)
     waitClocks += 8
   private def dma(mask: Int): Unit =
     inDma = true
@@ -242,7 +278,12 @@ final class Machine(val cart: Cartridge) extends Bus:
     waitClocks = 0
     while elapsed < end do
       if expansion != null then cpu.irq = irqFlag || expansion.irq
-      val clocks = cpu.step()*6 + waitClocks
+      busCycles = 0
+      val cycles = cpu.step()
+      while aluCycles > 0 && busCycles < cycles do
+        mathCycle()
+        busCycles += 1
+      val clocks = cycles*6 + waitClocks
       waitClocks = 0
       elapsed += clocks
     if expansion != null then expansion.run(end-sliceStart)
@@ -306,6 +347,8 @@ final class Machine(val cart: Cartridge) extends Bus:
       line += 1
 
   io(0x201) = 255
+  io(0x202) = 255
+  put(0x204,65535)
   put(0x207,511)
   put(0x209,511)
   cpu.reset()

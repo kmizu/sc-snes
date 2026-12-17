@@ -79,8 +79,8 @@ object SgbChecks:
 
     val music = game("sgb-music")
     val first, second = scala.collection.mutable.Set.empty[Int]
-    var frames = 0
-    for f <- 1 to 620 do
+    var frames, quiet, longest = 0
+    for f <- 1 to 2860 do
       music.pads(0) =
         if (f >= 120 && f < 130) || (f >= 460 && f < 470) then Buttons.mask(8)
         else if f >= 360 && f < 370 then Buttons.mask(0)
@@ -96,10 +96,17 @@ object SgbChecks:
       if level > 512 && f > 120 && f < 360 then
         frames += 1
         first += pitch
-      if level > 512 && f > 460 then second += pitch
+      if level > 512 && f > 460 && f <= 620 then second += pitch
+      // Track two alternates rests with held notes in repeated patterns.
+      // Releasing at a call or return used to silence almost 500 frames.
+      if f > 460 then
+        quiet = if level <= 256 then quiet+1 else 0
+        longest = math.max(longest,quiet)
+        require(level < 32767,s"track two clipped at frame $f")
     require(frames > 100 && first.size >= 3 && second.size >= 2 && first.intersect(second).isEmpty,
       s"music: first=$first second=$second frames=$frames")
-    println("SGB SOU_TRN score, changing pitch, pause and second track verified")
+    require(longest <= 60,s"track two quiet for $longest frames")
+    println(s"SGB SOU_TRN score, pitch, pause and 2400 frames of track two verified (longest quiet interval $longest)")
 
   private def peak(m: Machine): Int =
     val d = m.apu.dsp

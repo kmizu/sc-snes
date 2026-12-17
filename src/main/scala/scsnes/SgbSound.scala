@@ -14,6 +14,8 @@ private[scsnes] final class SgbSound(apu: Spc):
   private var off = 255
   private var on = 0
   private val effects = new Array[Int](2)
+  // Operand lengths for N-SPC control instructions $E0 through $FA.
+  private val operands = Array(1,1,2,3,0,1,2,1,2,1,1,3,0,1,2,3, 1,3,3,0,1,3,0,3,3,3,1)
   private val voices = Array.tabulate(8)(new Track(_))
   private def word(at: Int) = ram(at & 65535) | (ram((at+1) & 65535) << 8)
   private def volume(value: Int): Unit =
@@ -158,12 +160,44 @@ private[scsnes] final class SgbSound(apu: Spc):
       gate = 0
       if pos == 0 && !reserved then release(i)
 
+    // A short gate applies to the last segment of a tie. Follow the
+    // score without advancing the live cursor or executing DSP writes.
+    private def tied: Boolean =
+      var p = pos
+      var count = repeat
+      var target = pattern
+      var ret = back
+      var budget = 128
+      while budget > 0 do
+        budget -= 1
+        val op = ram(p)
+        p = (p+1) & 65535
+        op match
+          case 0 =>
+            if count == 0 then return false
+            count -= 1
+            p = if count == 0 then ret else target
+          case n if n < 128 =>
+            if ram(p) < 128 then p = (p+1) & 65535
+          case n if n < 0xe0 => return n == 0xc8
+          case 0xef =>
+            target = word(p)
+            count = ram((p+2) & 65535)
+            ret = (p+3) & 65535
+            p = if count == 0 then ret else target
+          case n if n <= 0xfa => p = (p+operands(n-0xe0)) & 65535
+          case _ => return false
+      false
+
     // Limit work per tick even for a score with cyclic, zero-time calls.
     def tick(): Boolean =
       if pos == 0 then return false
       if gate > 0 then
         gate -= 1
-        if gate == 0 && !reserved && ram(pos) != 0xc8 then release(i)
+        // At a full gate the next event is due on this very tick. A
+        // pattern call or return may hide a tie, so let the event decide
+        // whether to keep sounding, retrigger or release the voice.
+        if gate == 0 && waitTicks > 1 && !reserved && !tied then release(i)
       if waitTicks > 0 then waitTicks -= 1
       if waitTicks != 0 then return false
       var budget = 128

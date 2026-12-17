@@ -218,6 +218,27 @@ class SgbHostSuite extends munit.FunSuite:
     assertEquals(apu.output(2),0x39)
     assertEquals(apu.output(3),77)
 
+  private def checkTie(dynamics: Int, releasePhase: Int): Unit =
+    val apu = new Spc()
+    val sound = new SgbSound(apu)
+    val score = new Array[Int](36)
+    // Song table, phrase list, then eight channel pointers (only voice 0).
+    Array(2,0x2b,6,0x2b,0,0,22,0x2b).copyToArray(score)
+    // Tempo 128, duration 4, note, call $2B20 twice, rest.
+    Array(0xe7,128,4,dynamics,0xad,0xef,32,0x2b,2,0xc9,0xc8,0).copyToArray(score,22)
+    sound.transfer((Array(score.length,0,0,0x2b) ++ score ++ Array(0,0,0,4)).padTo(4096,0))
+    sound.command(Array(0x41,0,0,0,1))
+    for phase <- 0 to 24 do
+      apu.dsp.samples = 0
+      sound.run(2048)
+      assertEquals(apu.dsp.reg(0x5c) & 1,if phase >= releasePhase then 1 else 0,s"phase $phase")
+
+  test("N-SPC keeps a full-length note sounding across a repeated pattern of ties until the rest"):
+    checkTie(0x7f,24)
+
+  test("N-SPC applies a short gate only to the final segment of a tied pattern"):
+    checkTie(0x17,18)
+
   test("SGB commands require both header flags, and an external BIOS stays in charge"):
     val dir = Files.createTempDirectory("sgb-firmware")
     val firmware = dir.resolve("SGB.sfc")

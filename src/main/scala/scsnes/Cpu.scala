@@ -3,6 +3,7 @@ package scsnes
 trait Bus:
   def read(addr: Int): Int
   def write(addr: Int, value: Int): Unit
+  def idle(): Unit = ()
 
 /** Ricoh 5A22 CPU. PBR and DBR are stored already shifted into bits 16..23. */
 final class Cpu(bus: Bus):
@@ -19,12 +20,16 @@ final class Cpu(bus: Bus):
   var p = 0x34
   var emulation = true
   var waiting, stopped, nmi, irq = false
+  // A sampled IRQ survives a change to I in the instruction's final cycle.
+  private[scsnes] var sampledIrq = false
+  private[scsnes] var opcode = -1
   private var cycles = 0
 
   def reset(): Unit =
     a = 0; x = 0; y = 0; dp = 0; db = 0; pb = 0
     emulation = true; p = 0x34; s = 0x1ff
     waiting = false; stopped = false; nmi = false; irq = false
+    sampledIrq = false
     pc = word(0xfffc)
 
   private inline def has(f: Int) = (p & f) != 0
@@ -170,15 +175,21 @@ final class Cpu(bus: Bus):
     2,6,3,4,3,3,5,6,2,2,2,3,4,4,6,5, 2,5,5,7,5,4,6,6,2,4,4,2,8,4,7,5)
 
   def step(): Int =
+    opcode = -1
     if stopped then return 2
-    if nmi || irq then
+    if nmi || irq || sampledIrq then
       waiting = false
-      if nmi || !has(I) then
+      if nmi || sampledIrq || !has(I) then
+        sampledIrq = false
+        // The aborted opcode fetch is observable on read-sensitive ports.
+        rd(pb | pc)
+        bus.idle()
         interrupt(if nmi then (if emulation then 0xfffa else 0xffea) else (if emulation then 0xfffe else 0xffee), false)
         nmi = false
         return if emulation then 7 else 8
     if waiting then return 2
     val op = next()
+    opcode = op
     val m = if has(M) then 255 else 65535
     val i = if has(X) then 255 else 65535
     val av = a & m

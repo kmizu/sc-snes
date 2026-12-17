@@ -40,7 +40,30 @@ final class Machine(val cart: Cartridge) extends Bus:
   private var audioClock = 0L
   private var aluCycles, aluShift, busCycles = 0
   private var dividing = false
-  private var nmiFlag, irqFlag, inDma = false
+  private var inDma = false
+  private val events = new Interrupts
+  private var lineLength = 1364
+  private var frameLines = lines
+  private var refreshAt = Int.MaxValue
+  private var lastCycle, checked = 0
+  private var polledIrq, polledNmi = false
+  private var lockAt = -1
+  private def cycleTime = elapsed+waitClocks+(if inDma then 0 else busCycles*6)
+  private def readTime = cycleTime-(if inDma then 0 else 4)
+  private def refresh(at: Int): Unit =
+    if at >= refreshAt then
+      waitClocks += 40
+      refreshAt = Int.MaxValue
+  private def poll(at: Int): Unit =
+    events.advance(lineStart+at)
+    polledIrq = lockAt != at && events.irq
+    if lockAt != at then polledNmi = events.takeNmi() || polledNmi
+    checked = at
+  private def beforeRegister(at: Int): Unit =
+    if !inDma then poll(lastCycle)
+    events.advance(lineStart+at)
+  private def horizontalClock(at: Int) = if at >= lineLength then at-lineLength else at
+  private def verticalLine(at: Int) = if at < lineLength then line else if line+1 == frameLines then 0 else line+1
   private val pattern = Array(Array(0),Array(0,1),Array(0,0),Array(0,0,1,1),
     Array(0,1,2,3),Array(0,1,0,1),Array(0,0),Array(0,0,1,1))
   private val transfer = Array.fill(8)(false)
@@ -49,12 +72,11 @@ final class Machine(val cart: Cartridge) extends Bus:
     io(i) = v & 255
     io(i+1) = (v >> 8) & 255
   private def vblank = line > ppu.height
-  private def hblank = elapsed < 4 || elapsed >= 1096
   private val joy = new JoypadReader(ports,io)
   // Align the first 224-line field's automatic read to H=74.5.
   private var fieldPhase = 2
   private var shortLine = false
-  private def hdot = Ppu.dot(elapsed,shortLine)
+  private def hdot(at: Int) = Ppu.dot(horizontalClock(at),shortLine && at < lineLength)
   private var lineStart = 0
   private def syncJoy(): Unit =
     joy.advance(lineStart+elapsed+waitClocks+(if inDma then 0 else busCycles*6))
@@ -74,14 +96,23 @@ final class Machine(val cart: Cartridge) extends Bus:
       aluShift <<= 1
     aluCycles -= 1
 
+  override def idle(): Unit =
+    refresh(cycleTime)
+    lastCycle = cycleTime
+    busCycles += 1
+    if aluCycles > 0 then mathCycle()
+    if clockPorts then expansion.run(6)
+
   private def tick(addr: Int): Unit =
     if !inDma then
+      refresh(cycleTime)
+      lastCycle = cycleTime
       val previous = waitClocks
       busCycles += 1
       if (addr & 0x408000) != 0 then
         if addr < 0x800000 || (io(0x20d) & 1) == 0 then waitClocks += 2
       else if (addr & 0x6000) != 0x2000 then
-        waitClocks += (if (addr & 0x7e00) == 0x4000 then 6 else if (addr & 0x7e00) == 0x4200 then 0 else 2)
+        waitClocks += (if (addr & 0x7e00) == 0x4000 then 6 else if (addr & 0x6000) == 0x4000 then 0 else 2)
 
       if clockPorts then expansion.run(6+waitClocks-previous)
 
@@ -122,7 +153,7 @@ final class Machine(val cart: Cartridge) extends Bus:
 
   private def readIO(reg: Int): Int = reg match
     case 0x2137 if io(0x201) < 128 => busValue
-    case r if r >= 0x2134 && r <= 0x213f => ppu.read(r & 63,hdot,line,busValue)
+    case r if r >= 0x2134 && r <= 0x213f => ppu.read(r & 63,hdot(readTime),verticalLine(readTime),busValue)
     case r if r >= 0x2140 && r <= 0x217f =>
       syncAudioPort()
       apu.output(r & 3)
@@ -137,17 +168,17 @@ final class Machine(val cart: Cartridge) extends Bus:
       val b = ports(i).read(joy.strobe,io(0x201))
       (busValue & 0xc0) | (if i == 1 then 28 else busValue & 60) | b
     case 0x4210 =>
-      val b = nmiFlag
-      nmiFlag = false
+      beforeRegister(readTime)
+      val b = events.readNmi()
       (busValue & 0x70) | 2 | (if b then 128 else 0)
     case 0x4211 =>
-      val b = irqFlag
-      irqFlag = false
-      cpu.irq = false
+      beforeRegister(readTime)
+      val b = events.readIrq()
       (busValue & 127) | (if b then 128 else 0)
     case 0x4212 =>
       syncJoy()
-      (if vblank then 128 else 0) | (if hblank then 64 else 0) | (if joy.busy then 1 else 0) | (busValue & 62)
+      val h = horizontalClock(readTime)
+      (if verticalLine(readTime) > ppu.height then 128 else 0) | (if h < 4 || h >= 1096 then 64 else 0) | (if joy.busy then 1 else 0) | (busValue & 62)
     case 0x4213 => io(0x201)
     case r if r >= 0x4218 && r <= 0x421f =>
       syncJoy()
@@ -177,11 +208,13 @@ final class Machine(val cart: Cartridge) extends Bus:
       io(r & 1023) = v
       r match
         case 0x4200 =>
-          if (v & 128) > (prev & 128) && nmiFlag then cpu.nmi = true
-          if (v & 48) == 0 then
-            irqFlag = false
-            cpu.irq = false
-        case 0x4201 => if (prev & 128) > (v & 128) then ppu.latch(hdot,line)
+          beforeRegister(cycleTime)
+          events.setMode(v)
+          lockAt = cycleTime
+        case 0x4207 | 0x4208 | 0x4209 | 0x420a =>
+          beforeRegister(cycleTime)
+          events.setTimers(word(0x207),word(0x209))
+        case 0x4201 => if (prev & 128) > (v & 128) then ppu.latch(hdot(cycleTime),verticalLine(cycleTime))
         case 0x4203 =>
           put(0x216,0)
           if aluCycles == 0 then
@@ -289,9 +322,27 @@ final class Machine(val cart: Cartridge) extends Bus:
     elapsed += waitClocks
     waitClocks = 0
     while elapsed < end do
-      if expansion != null then cpu.irq = irqFlag || expansion.irq
       busCycles = 0
+      checked = -1
+      lockAt = -1
+      polledNmi = false
+      val masked = (cpu.p & 4) != 0
       val cycles = cpu.step()
+      if cycles > busCycles then
+        lastCycle = elapsed+waitClocks+(cycles-1)*6
+        refresh(lastCycle)
+      if checked != lastCycle then poll(lastCycle)
+      val irq = polledIrq || (expansion != null && expansion.irq)
+      if polledNmi || irq then cpu.waiting = false
+      cpu.nmi = polledNmi
+      val maskAtPoll = cpu.opcode match
+        case 0x58 | 0x78 | 0x28 | 0xc2 | 0xe2 => masked
+        case _ => (cpu.p & 4) != 0
+      cpu.sampledIrq = irq && !maskAtPoll
+      // An accepted interrupt converts the idle half of a two-cycle
+      // implied instruction into an extra (discarded) opcode fetch.
+      if (cpu.nmi || cpu.sampledIrq) && cycles == 2 && busCycles == 1 then
+        read(cpu.pb | cpu.pc)
       if clockPorts && cycles > busCycles then expansion.run((cycles-busCycles)*6)
       while aluCycles > 0 && busCycles < cycles do
         mathCycle()
@@ -330,7 +381,6 @@ final class Machine(val cart: Cartridge) extends Bus:
 
   def frame(render: Boolean = true): Unit =
     line = 0
-    nmiFlag = false
     apu.dsp.samples = 0
     ppu.beginFrame()
     horizontal(true)
@@ -339,40 +389,33 @@ final class Machine(val cart: Cartridge) extends Bus:
     val short = !cart.pal && !interlace && ppu.oddField
     val long = cart.pal && interlace && ppu.oddField
     fieldClocks = 1364*fieldLines + (if short then -4 else if long then 4 else 0)
+    frameLines = fieldLines
+    events.begin(fieldClocks,ppu.height+1,short,long)
     audioLimit = fieldClocks
     lineStart = 0
     while line < fieldLines do
       shortLine = short && line == 240
       val length = if shortLine then 1360 else if long && line == 311 then 1368 else 1364
       sliceStart = 0
-      elapsed += 40 // WRAM refresh
+      lineLength = length
+      refreshAt = 538-((fieldPhase+lineStart)&7)
+      if elapsed >= refreshAt then
+        elapsed += 40
+        refreshAt = Int.MaxValue
       if line == ppu.height+1 then
-        nmiFlag = true
-        if (io(0x200) & 128) != 0 then cpu.nmi = true
         joy.start(lineStart,fieldPhase)
         ppu.vblank()
-      val mode = io(0x200) & 48
-      val irqAt = if mode == 32 then 0 else (word(0x207) & 511)*4
-      val matchLine = mode == 16 || line == (word(0x209) & 511)
-      val fire = mode != 0 && matchLine && irqAt < length
-      def request(): Unit =
-        slice(irqAt)
-        cpu.irq = true
-        irqFlag = true
       val light = if line <= ppu.height then ports(1).beam(line) else -1
       def detect(): Unit =
         slice(light*4)
         if io(0x201) >= 128 then ppu.latch(light,line)
-      if light >= 0 && light*4 < 1096 && (!fire || light*4 <= irqAt) then detect()
-      if fire && irqAt < 1096 then request()
-      if light >= 0 && light*4 < 1096 && fire && light*4 > irqAt then detect()
+      if light >= 0 && light*4 < 1096 then detect()
       slice(1096)
       if line > 0 && !vblank then ppu.draw(line-1,render)
       if line < ppu.height then horizontal(false)
-      if light*4 >= 1096 && (!fire || light*4 <= irqAt) then detect()
-      if fire && irqAt >= 1096 then request()
-      if light*4 >= 1096 && fire && light*4 > irqAt then detect()
+      if light*4 >= 1096 then detect()
       slice(length)
+      events.advance(lineStart+length)
       elapsed -= length
       // A port access in the last instruction may fall on the next line.
       // Keep that partial line, just as we keep the CPU's clock debt.

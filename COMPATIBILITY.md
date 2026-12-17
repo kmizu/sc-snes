@@ -4,7 +4,7 @@
 
 | 対象 | CI で確認する動作 | 残る制限 |
 | --- | --- | --- |
-| 65C816 | gilyon の full と basic が最終番号で Success。モード切替、リセット、実行幅を単体検査 | 命令内のバスサイクル、割り込みの正確な受付時点、停止時のタイミング |
+| 65C816 | gilyon の full と basic が最終番号で Success。モード切替、リセット、実行幅を単体検査。IRQ / NMI の診断 6 本で最終分岐と画面の色を照合 | 一部の命令内のバスサイクル、DMA や停止中の割り込み受付。長時間の割り込み記録を比較する `irq.smc` と `nmi.smc` は不一致 |
 | バス、DMA、HDMA | VRAM 転送、A バスと WRAM のアクセス制限、乗算 8 サイクルと除算 16 サイクルの途中経過、直接・間接 HDMA の走査線別出力 | 命令内の内部サイクル位置、DMA と HDMA の競合や途中のレジスタ変化は近似。乗除算 ROM は各 200 フレームで打ち切る |
 | NTSC / PAL | 通常・インターレースのフィールド長、短い走査線と長い走査線、水平位置 323・327 のドット長、音声サンプル数 | フィールド途中での切替、CPU の命令内でカウンタを読み取る時刻 |
 | PPU | BG、OBJ の枚数とタイル数の制限、色演算、ウィンドウ、Mode 7、EXTBG、512×478 の回帰、走査線間の 256 / 512 切替、Mode 2 / 4 / 6 のタイル単位スクロール | 走査線単位で描画。途中のレジスタ変更、メモリのアクセス制限、一部の高解像度・モザイク・オフセット処理 |
@@ -27,6 +27,8 @@
 DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。サテラビュー、スーパーゲームボーイなどは未対応。
 
 パッドの自動読み取りは [Fullsnes](https://problemkaputt.de/fullsnes.htm) に従って、224 行表示の初回は垂直帰線期間の先頭から 298 マスタークロック後に開始する。以後も 256 クロックの分周をフィールド間で維持する。[ares のタイミング処理](https://github.com/ares-emulator/ares/blob/master/ares/sfc/cpu/timing.cpp) も参考に、データの取り込みとレジスタへの反映を 128 クロックずらした。テストでは開始前、ストローブ中、各ビットの反映直前と直後、4,224 クロック後の終了を検査する。
+
+[KungFuFurby の診断 ROM 集](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100/KungFuFurby-test-ROMs) のうち [TimingChecks](src/test/scala/scsnes/TimingChecks.scala) で検査するのは `demo_irqtest`、`demo_nmitest`、`test_irq`、`test_nmi`、`test_irqb`、`test_irq4200`。中断された命令の先読みでカウンタや WRAM のポートに生じる副作用も対象。比較器の遅延やラッチの解除は [ares の IRQ 処理](https://github.com/ares-emulator/ares/blob/master/ares/sfc/cpu/irq.cpp) と [WDC65816 のバス処理](https://github.com/ares-emulator/ares/blob/master/ares/component/processor/wdc65816/memory.cpp) も参考にした。
 
 ## 再現手順
 

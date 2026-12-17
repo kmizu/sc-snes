@@ -1083,6 +1083,67 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(0x700002),0x5a)
   }
 
+  test("Super FX RPIX drains masked PLOT planes before returning a color at either speed") {
+    for speed <- 0 to 1; md <- 0 to 3; split <- Seq(false,true) do
+      val m = board(0x20,0x13)
+      Seq(0x4e,0x4c,0xa1,0,0x13,0x3d,0x4c,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
+      m.write(0x700000,0x55)
+      m.write(0x700001,0xff)
+      m.write(0x3000,0xad)
+      m.write(0x3039,speed)
+      m.write(0x303a,8+md)
+      m.write(0x301f,0)
+      def run(n: Int): Unit =
+        if split then for _ <- 0 until n do m.expansion.run(1)
+        else m.expansion.run(n)
+      val delay = 6-speed
+      val planes = Seq(2,4,4,8)(md)
+      run(8*(2-speed)+2*delay-1)
+      assertEquals(m.read(0x700000),0x55)
+      run(1)
+      assertEquals(m.read(0x700000),0xd5)
+      run((3*planes-2)*delay-1)
+      assertEquals(m.read(0x700001),0x7f)
+      assertEquals(m.read(0x3006),0)
+      run(1)
+      assertEquals(m.read(0x3006),0xad & ((1 << planes)-1))
+  }
+
+  test("Super FX full PLOT row waits for eviction and writes without a masked read") {
+    val m = board(0x20,0x13)
+    (Seq(0x4e) ++ Seq.fill(9)(0x4c)).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
+    m.write(0x3000,3)
+    m.write(0x301f,0)
+    m.expansion.run(100)
+    assertEquals(m.read(0x700000),0)
+    assert(!m.expansion.irq)
+    m.write(0x303a,8)
+    m.expansion.run(5)
+    assertEquals(m.read(0x700000),0)
+    m.expansion.run(1)
+    assertEquals(m.read(0x700000),255)
+    assertEquals(m.read(0x700001),0)
+    m.expansion.run(6)
+    assertEquals(m.read(0x700001),255)
+  }
+
+  test("Super FX RPIX flushes two partial 8bpp rows oldest first and preserves COLOR high nibble") {
+    val m = board(0x20,0x13)
+    Seq(0x4e,0xb4,0x3d,0x4e,0xb5,0x4e,0x4c,0xa1,8,0x4c,0xa1,8,0x3d,0x4c,0,0)
+      .zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
+    m.write(0x3000,0xab)
+    m.write(0x3008,4)
+    m.write(0x300a,0x56)
+    m.write(0x303a,11)
+    m.write(0x301f,0)
+    m.expansion.run(30+8*12)
+    assertEquals(m.read(0x700000),128)
+    assertEquals(m.read(0x700400),0)
+    m.expansion.run(8*12+8*6)
+    assertEquals(m.read(0x700400),128)
+    assertEquals(m.read(0x3000),0xa5)
+  }
+
   test("Super FX cached LDW waits for RAM access without requiring ROM") {
     val m = board(0x20,0x13)
     m.write(0x700000,0x34)

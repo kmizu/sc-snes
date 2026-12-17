@@ -42,6 +42,7 @@ final class SuperFx(cart: Cartridge) extends Expansion:
   def irq: Boolean = has(32768)
   private def invalidate(): Unit = java.util.Arrays.fill(valid,false)
   private def stop(): Unit =
+    head = 0; tail = 0
     budget = 0
     sfr &= ~32
     pipe = 1
@@ -175,33 +176,92 @@ final class SuperFx(cart: Cartridge) extends Expansion:
     highPending = !single
     ramTicks = 6-speed
   private def setColor(v: Int): Unit =
-    val high = if (options & 8) != 0 then color & 240 else v & 240
+    val high = if (options & 12) != 0 then color & 240 else v & 240
     color = high | ((if (options & 4) != 0 then v >> 4 else v) & 15)
-  private def plot(read: Boolean): Unit =
-    val x = r(1) & 255
-    val y = r(2) & 255
-    val bpp = (mode & 3) match
-      case 0 => 2
-      case 1 | 2 => 4
-      case 3 => 8
+
+  private final class PixelRow:
+    var key = -1
+    var dirty = 0
+    val planes = new Array[Int](8)
+  private var active = new PixelRow
+  private var previous = new PixelRow
+
+  // RPIX may write back two rows and then read eight planes. Each entry
+  // represents one plane, with a separate read phase for masked writes.
+  private val addresses = new Array[Int](24)
+  private val masks = new Array[Int](24)
+  private val values = new Array[Int](24)
+  private var head, tail, pixelTicks, readBit, readDst, result = 0
+
+  private def rowBase(key: Int,bpp: Int): Int =
+    val y = key >> 5
+    val x = (key & 31)*8
     val height = if (options & 16) != 0 then 3 else ((mode >> 2) & 1) | ((mode >> 4) & 2)
     val tile = if height == 3 then
       ((y & 128) << 2) | ((x & 128) << 1) | ((y & 120) << 1) | ((x >> 3) & 15)
     else (x >> 3)*(16+height*4) + (y >> 3)
-    val base = screen + tile*bpp*8 + (y & 7)*2
-    val bit = 128 >> (x & 7)
-    val c = if bpp < 8 && (options & 2) != 0 && ((x ^ y) & 1) != 0 then color >> 4 else color
-    val opaque = (options & 1) != 0 || (color & (if bpp < 8 || (options & 8) != 0 then 15 else 255)) != 0
-    var result, plane = 0
-    while plane < bpp && (read || opaque) do
-      val a = base + (plane >> 1)*16 + (plane & 1)
-      val data = ramRead(a)
-      if read then
-        if (data & bit) != 0 then result |= 1 << plane
-      else ramWrite(a,if (c & (1 << plane)) != 0 then data | bit else data & ~bit)
+    screen + tile*bpp*8 + (y & 7)*2
+
+  private def enqueue(key: Int,bpp: Int,row: PixelRow,read: Boolean): Unit =
+    val base = rowBase(key,bpp)
+    var plane = 0
+    while plane < bpp do
+      addresses(tail) = base + (plane >> 1)*16 + (plane & 1)
+      masks(tail) = if read then 0 else row.dirty
+      values(tail) = if read then 1 << plane else row.planes(plane) & row.dirty
+      tail += 1
       plane += 1
-    if read then put(dst,nz(result)) else r(1) = (r(1)+1) & 65535
-    budget -= bpp
+    if !read then row.dirty = 0
+
+  private def rotate(key: Int,bpp: Int): Unit =
+    if previous.dirty != 0 then enqueue(previous.key,bpp,previous,false)
+    val spare = previous
+    previous = active
+    active = spare
+    active.key = key
+
+  private def finishPixelPhase(): Unit =
+    val addr = addresses(head)
+    val bits = masks(head)
+    if bits != 0 && bits != 255 then
+      values(head) |= ramRead(addr) & ~bits
+      masks(head) = 255
+    else
+      if bits == 0 then
+        if (ramRead(addr) & readBit) != 0 then result |= values(head)
+        if head+1 == tail then put(readDst,nz(result))
+      else ramWrite(addr,values(head))
+      head += 1
+    pixelTicks = 6-speed
+
+  private def plot(read: Boolean): Unit =
+    val x = r(1) & 255
+    val y = r(2) & 255
+    val key = y*32 + (x >> 3)
+    val bit = 128 >> (x & 7)
+    val bpp = (mode & 3) match
+      case 0 => 2
+      case 1 | 2 => 4
+      case 3 => 8
+    head = 0; tail = 0
+    pixelTicks = 6-speed
+    if read then
+      if previous.dirty != 0 then enqueue(previous.key,bpp,previous,false)
+      if active.dirty != 0 then enqueue(active.key,bpp,active,false)
+      result = 0; readBit = bit; readDst = dst
+      enqueue(key,bpp,active,true)
+    else
+      r(1) = (r(1)+1) & 65535
+      val opaque = (options & 1) != 0 || (color & (if bpp < 8 || (options & 8) != 0 then 15 else 255)) != 0
+      if !opaque then return
+      if active.key != key then rotate(key,bpp)
+      val c = if bpp < 8 && (options & 2) != 0 && ((x ^ y) & 1) != 0 then color >> 4 else color
+      var plane = 0
+      while plane < 8 do
+        active.planes(plane) = (active.planes(plane) & ~bit) | (if (c & (1 << plane)) != 0 then bit else 0)
+        plane += 1
+      active.dirty |= bit
+      if active.dirty == 255 then rotate(key,bpp)
 
   def run(clocks: Int): Unit =
     if !has(32) then
@@ -210,6 +270,16 @@ final class SuperFx(cart: Cartridge) extends Expansion:
     var remaining = clocks
     budget += clocks
     while budget > 0 && has(32) do
+      while head < tail do
+        val granted = (mode & 8) != 0
+        val elapsed = if granted then math.min(pixelTicks,remaining) else remaining
+        advancePorts(elapsed)
+        budget -= elapsed
+        remaining -= elapsed
+        if granted then
+          pixelTicks -= elapsed
+          if pixelTicks == 0 then finishPixelPhase()
+        if remaining == 0 then return
       // A word store cannot issue its second byte until the first leaves the port.
       if highPending then
         val stall = if (mode & 8) == 0 then remaining else math.min(remaining,ramTicks)

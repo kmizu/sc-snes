@@ -45,11 +45,14 @@ Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスー�
 - `Cpu.scala` は 65C816 の命令、割り込み、ネイティブモードとエミュレーションモードを処理する。`Machine.scala` はバス、WRAM、DMA / HDMA、算術レジスタ、入力、走査線、NTSC / PAL の時間管理を担当する。
 - `Cartridge.scala` は LoROM / HiROM / ExHiROM をヘッダから推定する。最大 8 MiB、8 KiB 単位の連続したダンプと 512 バイトのコピーヘッダに対応。分割・インターリーブされたダンプや特殊なマッパーには未対応。ExHiROM は実ゲーム未検証。
 - `Ppu.scala` は背景モード 0〜7、スプライト、ウィンドウ、色演算、高解像度表示を走査線ごとに描画する。走査線途中のレジスタ変更、スプライト表示限界、インターレース、一部のオフセットや合成処理は近似。
-- `Spc.scala` と `Dsp.scala` は SPC700、タイマ、8 音の BRR、ADSR / GAIN、ノイズ、エコーを処理する。自作の 64 バイトの IPL 互換プログラムを SPC700 で実行し、音声補間には線形補間を使用。起動 ROM の内容を直接読むプログラム、厳密なチップ間同期や DSP タイミングに依存するソフトでは動作や音が異なる場合がある。
+- `Spc.scala` と `Dsp.scala` は SPC700、タイマ、8 音の BRR、ADSR / GAIN、ノイズ、エコーを処理する。自作の 64 バイトの IPL 互換プログラムを SPC700 で実行し、音声補間には 4 点ガウス補間を使用。補間途中の 16 ビットのあふれと、エコーの 8 タップ FIR の丸めを再現。起動 ROM の内容を直接読むプログラム、厳密なチップ間同期や DSP タイミングに依存するソフトでは動作や音が異なる場合がある。
 - `SuperFx.scala` は GSU の命令、分岐遅延、キャッシュ、割り込み、2 / 4 / 8 bpp の描画を実装。メモリやキャッシュの待ち時間は近似。
 - `Sa1.scala` はメイン CPU と別に 65C816 を動かす。共有メモリ、割り込み、タイマ、算術演算、ビット読み出し、DMA、キャラクタ変換を実装。バス競合と転送時間の精度には制限がある。
 - `Dsp1.scala` は DSP-1 の乗算・三角関数・座標変換・投影などをコマンド単位で実装。固定小数点の演算やテーブルを数式で近似しており、描画位置に差が出る場合がある。
-- 上記 3 チップは試験対応。特殊チップ搭載の市販ソフトは未検証。CX4、S-DD1、SPC7110、DSP-2〜4 は未対応。未対応と判定したカートリッジは起動前に警告する。
+- `Sdd1.scala` は S-DD1 の ROM ページ切り替えと固定アドレス DMA 中のデータ展開を実装。`Obc1.scala` は OBC1 のスプライト用 SRAM と属性ビットの合成を処理する。
+- `Srtc.scala` は S-RTC の日時設定と読み取りに対応。ゲームが設定した時刻と PC のローカル時刻との差を、セーブと同じフォルダの `.rtc` ファイルに保存する。
+- `Dsp2.scala` は DSP-2 のタイル変換、透過合成、反転、乗算、拡大縮小を実装。拡大縮小は近似。加減算、乗算のハードウェア固有の不具合には未対応。
+- 特殊チップはすべて試験対応で、搭載する市販ソフトは未検証。CX4、SPC7110、DSP-3 / 4、ST010 / 011 / 018 などは未対応。未対応と判定したカートリッジは起動前に警告する。[機能別の検証範囲と残る制限](COMPATIBILITY.md)を参照。
 
 ## ビルドと検証
 
@@ -80,7 +83,7 @@ sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設�
 | GothicVania v1.0.0 | タイトルから Start でプレイ画面に進み、PCM 出力あり |
 | Space Rescue Squad Game Jam Demo v1.1 | ZIP から直接起動し、ステージで移動・ジャンプ入力。PCM 出力あり |
 | [SNES_stuff](https://github.com/bbbradsmith/SNES_stuff) | ctrltest_simple の B / A 入力表示、dizworld の Mode 7、twoship の表示、noise31 の PCM を確認 |
-| USB 入力 | SDL 仮想パッド 2 台で軸・ハット・ボタン・割り当て変更・切断を検証。Logicool Cordless RumblePad 2 の実機で SNES の全 12 入力を検出。複数同時押しを含む JOY1 の読出しを確認 |
+| USB 入力 | SDL 仮想パッド 2 台で軸・ハット・ボタン・割り当て変更・切断、8 台でマルチタップ 2 台分のシリアル読み取りを検証。Logicool Cordless RumblePad 2 の実機で SNES の全 12 入力を検出。複数同時押しを含む JOY1 の読出しを確認 |
 | [PeterLemon/SNES](https://github.com/PeterLemon/SNES/tree/master/CHIP/GSU) | 31 本で PASS 表示を検出、9 本でピクセル・直線・多角形を検査 |
 | [SnesSpeedTest v5.1](https://github.com/VitorVilela7/SnesSpeedTest/releases/tag/v5.1) | SA-1 が動作しベンチマーク結果を表示。実機値との一致は保証しない |
 | [OpenSNES v0.56.0](https://github.com/k0b3n4irb/opensnes/releases/tag/v0.56.0) | Super FX 2 本、SA-1 1 本、DSP-1 1 本で描画と画面変化を検査 |
@@ -100,4 +103,4 @@ sbt "Test / runMain scsnes.RestoreHarid Romancing-Sa-Ga3.sfc imported.srm restor
 
 ## English quick start
 
-Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. Press Enter to start, Shift for Select, arrows to move, Z/X for B/A, A/S for Y/X, and Q/W for L/R. Space pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1 and DSP-1 support is experimental. Other expansion chips are unsupported. Timing, graphics and sound are approximate. No games are included.
+Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. Press Enter to start, Shift for Select, arrows to move, Z/X for B/A, A/S for Y/X, and Q/W for L/R. Space pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1, DSP-1, DSP-2, S-DD1, OBC1 and S-RTC support is experimental. See COMPATIBILITY.md for test coverage. Timing, graphics and sound are approximate. No games are included.

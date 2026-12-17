@@ -5,6 +5,8 @@ trait Expansion:
   def writeHost(addr: Int, value: Int): Unit
   def run(clocks: Int): Unit
   def irq: Boolean
+  def startDma(index: Int,source: Int,control: Int): Unit = ()
+  def finishDma(): Unit = ()
 
 /** Machine time is measured in master clocks. CPU instructions and DMA may
   * overrun a boundary; the debt carries over to the next scheduling slice. */
@@ -14,13 +16,17 @@ final class Machine(val cart: Cartridge) extends Bus:
   val apu = new Spc
   val cpu = new Cpu(this)
   val expansion: Expansion =
-    if cart.superFx then new SuperFx(cart)
+    if cart.obc1 then new Obc1(cart)
+    else if cart.sdd1 then new Sdd1(cart)
+    else if cart.superFx then new SuperFx(cart)
     else if cart.sa1 then new Sa1(cart)
+    else if cart.dsp2 then new Dsp2(cart)
     else if cart.dsp1 then new Dsp1(cart)
     else null
   val lines = if cart.pal then 312 else 262
   val clock = if cart.pal then 21281370 else 21477272
-  val frameNanos: Long = 1364L * lines * 1000000000L / clock
+  private var fieldClocks = 1364 * lines
+  def frameNanos: Long = fieldClocks * 1000000000L / clock
   val pads = new Array[Int](8)
   val ports = Array.tabulate(2)(new ControllerPort(pads,_))
   private val io = Array.fill(0x400)(0)
@@ -68,7 +74,7 @@ final class Machine(val cart: Cartridge) extends Bus:
     val v = value & 255
     busValue = v
     if bank == 126 || bank == 127 then wram(addr & 131071) = v.toByte
-    else if expansion != null && ((bank & 64) != 0 || lo >= 0x6000 || (lo >= 0x2200 && lo < 0x4000)) then
+    else if expansion != null && ((bank & 64) != 0 || lo >= 0x4800 || (lo >= 0x2200 && lo < 0x4000)) then
       expansion.writeHost(addr,v)
     else if (bank & 64) == 0 && lo < 0x6000 then
       if lo < 0x2000 then wram(lo) = v.toByte else writeIO(lo,v)
@@ -100,6 +106,7 @@ final class Machine(val cart: Cartridge) extends Bus:
       val b = wram(waddr) & 255
       waddr = (waddr+1) & 131071
       b
+    case 0x2800 if cart.rtc.isDefined => (busValue & 0xf0) | cart.rtc.get.read()
     case 0x4016 | 0x4017 =>
       val i = reg & 1
       val b = ports(i).read(strobe,io(0x201))
@@ -128,6 +135,7 @@ final class Machine(val cart: Cartridge) extends Bus:
     case 0x2181 => waddr = (waddr & 0x1ff00) | v
     case 0x2182 => waddr = (waddr & 0x100ff) | (v << 8)
     case 0x2183 => waddr = (waddr & 65535) | ((v & 1) << 16)
+    case 0x2801 => cart.rtc.foreach(_.write(v))
     case 0x4016 =>
       if strobe && (v & 1) == 0 then latch()
       strobe = (v & 1) != 0
@@ -176,10 +184,12 @@ final class Machine(val cart: Cartridge) extends Bus:
         var a = word(c+2)
         val count = ((word(c+5)-1) & 65535)+1
         var i = 0
+        if expansion != null then expansion.startDma(n,bank | a,io(c))
         while i < count do
           moveByte(c,bank | a,seq(i & (seq.length-1)))
           a = (a+inc) & 65535
           i += 1
+        if expansion != null then expansion.finishDma()
         put(c+2,a)
         put(c+5,0)
         waitClocks += 8
@@ -256,7 +266,13 @@ final class Machine(val cart: Cartridge) extends Bus:
     apu.dsp.samples = 0
     ppu.beginFrame()
     horizontal(true)
-    while line < lines do
+    val interlace = ppu.interlacedTiming
+    val fieldLines = if interlace && !ppu.oddField then lines+1 else lines
+    val short = !cart.pal && !interlace && ppu.oddField
+    val long = cart.pal && interlace && ppu.oddField
+    fieldClocks = 1364*fieldLines + (if short then -4 else if long then 4 else 0)
+    while line < fieldLines do
+      val length = if short && line == 240 then 1360 else if long && line == 311 then 1368 else 1364
       sliceStart = 0
       elapsed += 40 // WRAM refresh
       if line == ppu.height+1 then
@@ -267,7 +283,7 @@ final class Machine(val cart: Cartridge) extends Bus:
       val mode = io(0x200) & 48
       val irqAt = if mode == 32 then 0 else (word(0x207) & 511)*4
       val matchLine = mode == 16 || line == (word(0x209) & 511)
-      val fire = mode != 0 && matchLine && irqAt < 1364
+      val fire = mode != 0 && matchLine && irqAt < length
       def request(): Unit =
         slice(irqAt)
         cpu.irq = true
@@ -285,8 +301,8 @@ final class Machine(val cart: Cartridge) extends Bus:
       if light*4 >= 1096 && (!fire || light*4 <= irqAt) then detect()
       if fire && irqAt >= 1096 then request()
       if light*4 >= 1096 && fire && light*4 > irqAt then detect()
-      slice(1364)
-      elapsed -= 1364
+      slice(length)
+      elapsed -= length
       line += 1
 
   io(0x201) = 255

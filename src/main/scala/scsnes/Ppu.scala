@@ -18,7 +18,9 @@ final class Ppu(pal: Boolean):
   def height: Int = if (r(51) & 4) != 0 then 239 else 224
   private def hires = mode == 5 || mode == 6
   def width: Int = if hires || (r(51) & 8) != 0 then 512 else 256
-  def interlace: Boolean = hires && (r(51) & 1) != 0
+  def interlacedTiming: Boolean = (r(51) & 1) != 0
+  def oddField: Boolean = field != 0
+  def interlace: Boolean = hires && interlacedTiming
   def rows: Int = if interlace then 2*height else height
   def beginFrame(): Unit =
     status = 0

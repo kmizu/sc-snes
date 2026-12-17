@@ -27,8 +27,8 @@ object UiProbe:
 
 final class ProbePlayer extends Player:
   override def start(stage: Stage): Unit =
-    require(Pads.load().SDL_NumJoysticks() >= -1) // Resolve the actual native symbol before starting JavaFX input.
     super.start(stage)
+    require(usbReady,"SDL controller subsystem initialization failed")
     val root = stage.getScene.getRoot.asInstanceOf[BorderPane]
     val bar = root.getTop.asInstanceOf[MenuBar]
     def click(menu: Int,item: Int): Unit = bar.getMenus.get(menu).getItems.get(item).fire()

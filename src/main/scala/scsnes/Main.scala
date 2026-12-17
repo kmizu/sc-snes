@@ -42,6 +42,7 @@ class Player extends Application:
   private var stage: Stage = scala.compiletime.uninitialized
   private var audio: Option[Sound] = None
   private var usb: Option[Pads] = None
+  private[scsnes] def usbReady: Boolean = usb.nonEmpty
   private var current: Option[Machine] = None
   private var path: Option[Path] = None
   private var snapshot = Array.emptyByteArray
@@ -174,7 +175,7 @@ class Player extends Application:
     paint()
 
   private def save(): Unit = current.foreach { m =>
-    if m.cart.battery && !Arrays.equals(m.cart.ram,snapshot) then
+    if m.cart.battery && (!Arrays.equals(m.cart.ram,snapshot) || m.cart.rtc.exists(_.dirty)) then
       m.cart.save(saves)
       snapshot = m.cart.ram.clone()
   }

@@ -18,16 +18,29 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
   val pal = (region >= 2 && region <= 12) || region == 17
   val chip = rom(h + 22) & 255
   val fast = (rom(h + 21) & 16) != 0
+  val rtc = Option.when(chip == 0x55)(new Srtc())
+  val obc1 = chip == 0x25
+  val sdd1 = chip == 0x43 || chip == 0x45
   val superFx = chip >= 0x13 && chip <= 0x1a
   val sa1 = (chip & 0xf0) == 0x30 && (rom(h+21) & 15) == 3
   // DSP-2/3/4 use overlapping type IDs but different map/manufacturer fields.
+  val dsp2 = chip == 5 && (rom(h+21) & 255) == 0x20
   val dsp1 = (chip == 3 && (rom(h+21) & 255) != 0x30) ||
     (chip == 5 && (rom(h+21) & 255) != 0x20 && rom(h+26) != 0xb2.toByte)
-  val supported = chip <= 2 || superFx || sa1 || dsp1
-  val hardware = if superFx then "Super FX" else if sa1 then "SA-1" else if dsp1 then "DSP-1" else mapping.toString
-  val battery = chip == 2 || chip == 5 || chip == 0x15 || chip == 0x1a || chip == 0x35
+  val supported = chip <= 2 || rtc.nonEmpty || obc1 || sdd1 || superFx || sa1 || dsp1 || dsp2
+  val hardware =
+    if rtc.nonEmpty then "S-RTC"
+    else if obc1 then "OBC1"
+    else if sdd1 then "S-DD1"
+    else if superFx then "Super FX"
+    else if sa1 then "SA-1"
+    else if dsp1 then "DSP-1"
+    else if dsp2 then "DSP-2"
+    else mapping.toString
+  val battery = rtc.nonEmpty || obc1 || chip == 2 || chip == 5 || chip == 0x15 || chip == 0x1a || chip == 0x35 || chip == 0x45
   private val exponent =
-    if superFx then
+    if obc1 then 3
+    else if superFx then
       val size = rom(h-3) & 255
       if rom(h+26) == 0x33 && size >= 5 && size <= 7 then size else 5
     else rom(h + 24) & 255
@@ -59,7 +72,7 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
 
   def ramIndex(bank: Int, low: Int): Int =
     val b = bank & 127
-    if ram.isEmpty then -1
+    if ram.isEmpty || obc1 || sdd1 then -1
     else if mapping == Mapping.LoROM && b >= 0x70 && low < 0x8000 then
       ((b << 15) | low) & (ram.length - 1)
     else if mapping != Mapping.LoROM && b >= 32 && b < 64 && low >= 0x6000 && low < 0x8000 then
@@ -72,14 +85,26 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
       require(Files.size(file) == ram.length, "SRAM size")
       Files.readAllBytes(file).copyToArray(ram)
 
+    rtc.foreach { r =>
+      val timeFile = dir.resolve(id + ".rtc")
+      if Files.exists(timeFile) then
+        require(Files.size(timeFile) == 8,"S-RTC size")
+        r.restore(java.nio.ByteBuffer.wrap(Files.readAllBytes(timeFile)).getLong())
+    }
+
   def save(dir: Path): Unit =
-    if battery && ram.nonEmpty then
+    def persist(extension: String,bytes: Array[Byte]): Unit =
       Files.createDirectories(dir)
       val tmp = Files.createTempFile(dir, id, ".tmp")
       try
-        Files.write(tmp, ram)
-        Files.move(tmp, dir.resolve(id + ".srm"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        Files.write(tmp, bytes)
+        Files.move(tmp, dir.resolve(id + extension), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
       finally Files.deleteIfExists(tmp)
+    if battery && ram.nonEmpty then persist(".srm",ram)
+    rtc.filter(_.dirty).foreach { r =>
+      persist(".rtc",java.nio.ByteBuffer.allocate(8).putLong(r.savedOffset).array())
+      r.dirty = false
+    }
 
 object Cartridge:
   private val limit = 8 * 1024 * 1024 + 512

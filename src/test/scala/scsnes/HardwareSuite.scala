@@ -199,7 +199,7 @@ class HardwareSuite extends munit.FunSuite:
     for _ <- 1 to 2 do assertEquals(List.fill(4)(word),List(512,0,0,512))
     m.write(port,128)
     assertEquals(m.read(0x20c000),0x84)
-    assert(!board(0x20,5).cart.supported)
+    assert(!board(0x30,3).cart.supported)
   }
   test("DMA A bus cannot indirectly advance VRAM by reading $2139") {
     val m = new Machine(Cartridge.parse(rom()))
@@ -298,4 +298,161 @@ class HardwareSuite extends munit.FunSuite:
       p.oam(512+i/4) = 0x55
     p.draw(0,false)
     assertEquals(p.read(62,0,0,0) & 192,192)
+  }
+  test("S-DD1 fixed DMA decodes all plane and context modes and clears only its request") {
+    // Polynomial hashes of the synthetic stream, independently checked with Snes9x.
+    val hashes = Seq(0x3961bc04,0xc1594eff,0xfe41e18a,0xb70c322a,0xbbe78d9c,0x317dbdde,0xace16eb7,0x4f2970c8,
+      0xf6112938,0x21957e4c,0x530bb00e,0x586fb726,0x21a21a9e,0xdc270261,0x3dfb342a,0xba42556e)
+    for (hash,mode) <- hashes.zipWithIndex do
+      val m = board(0x22,0x45)
+      for i <- 0 until 4096 do m.cart.rom(0x500+i) = ((i*37+13) ^ (i>>2)).toByte
+      m.cart.rom(0x500) = ((mode<<4)|13).toByte
+      m.write(0x4800,2)
+      m.write(0x4801,3)
+      Seq(8,0x80,0,5,0xc0,0,2).zipWithIndex.foreach((v,i) => m.write(0x4310+i,v))
+      m.write(0x420b,2)
+      assertEquals(m.read(0x4801),1)
+      assertEquals(m.read(0xc00500),(mode<<4)|13)
+      assertEquals(m.wram.take(512).foldLeft(0)((v,b) => v*31+(b & 255)),hash,s"format $mode")
+      m.write(0x306055,123)
+      assertEquals(m.read(0x700055),123)
+  }
+  test("OBC1 selects sprite tables and merges packed attribute bits in SRAM") {
+    val m = board(0x20,0x25)
+    m.write(0x7ff6,127)
+    m.write(0x807ff0,45)
+    m.write(0x7ff4,2)
+    m.write(0x7ff6,126)
+    m.write(0x7ff4,3)
+    assertEquals(m.read(0x7dfc),45)
+    assertEquals(m.read(0x7e1f),0xb0)
+    m.write(0x7ff5,1)
+    m.write(0x7ff4,1)
+    assertEquals(m.read(0x7a1f),16)
+    assertEquals(m.read(0x7ff4),16)
+    m.write(0x7ff5,0)
+    assertEquals(m.read(0x7ff4),0xb0)
+  }
+  test("ExHiROM S-RTC latches coherent digits, advances across leap day and persists alongside SRAM") {
+    import java.time.{Clock,Instant,ZoneOffset}
+    val b = new Array[Byte](0x500000)
+    rom(hi=true).copyToArray(b,0x400000)
+    b(0x40ffd5) = 0x35
+    b(0x40ffd6) = 0x55
+    val m = new Machine(Cartridge.parse(b))
+    assertEquals(m.cart.mapping,Mapping.ExHiROM)
+    def at(s: Long) = Clock.fixed(Instant.ofEpochSecond(s),ZoneOffset.UTC)
+    m.cart.rtc.get.clock = at(0)
+    val digits = List(9,5,9,5,3,2,8,2,2,4,2,10)
+    (List(14,4,13,14,0) ++ digits ++ List(13)).foreach(v => m.write(0x802801,v))
+    assertEquals(m.read(0x2800) & 15,15)
+    m.cart.rtc.get.clock = at(1)
+    assertEquals(List.fill(14)(m.read(0x2800) & 15),digits ++ List(3,15))
+    m.write(0x206022,55)
+    val dir = Files.createTempDirectory("scsnes-clock")
+    try
+      m.cart.save(dir)
+      val next = new Machine(Cartridge.parse(b))
+      next.cart.restore(dir)
+      next.cart.rtc.get.clock = at(2)
+      assertEquals(next.read(0x206022),55)
+      assertEquals(List.fill(15)(next.read(0x802800) & 15),List(15,1,0,0,0,0,0,9,2,2,4,2,10,4,15))
+    finally
+      for ext <- List(".srm",".rtc") do Files.deleteIfExists(dir.resolve(m.cart.id+ext))
+      Files.delete(dir)
+  }
+  test("S-DSP four-tap interpolation matches measured coefficients and intermediate overflow") {
+    assertEquals((0 until 512).foldLeft(0)((h,i) => h*31+Gaussian.coefficient(i)),-614150672)
+    assertEquals(Gaussian(0,0,16384,0,0),10440)
+    assertEquals(Gaussian(0,-32768,-32768,-32768,0),32752)
+    assertEquals(Gaussian(255,0,-32768,-32768,-32768),-32768)
+  }
+  test("S-DSP echo wraps the first seven taps, saturates the last and keeps stereo separate") {
+    val ram = new Array[Int](65536)
+    val dsp = new Dsp(ram)
+    dsp.write(0x6c,32)
+    dsp.write(0x2c,64)
+    dsp.write(0x3c,64)
+    ram(1) = 0x40
+    for i <- 0 until 8 do dsp.write(i*16+15,64)
+    for i <- 0 until 8 do dsp.sample()
+    def left(i: Int) = ((dsp.pcm(4*i) & 255) | (dsp.pcm(4*i+1) << 8))
+    assertEquals(left(3),16383)
+    assertEquals(left(4),-12288)
+    assertEquals(left(7),0)
+    assertEquals(dsp.pcm(15),0.toByte)
+  }
+  test("NTSC short line and interlaced NTSC/PAL field timing independent of background mode") {
+    for pal <- Seq(false,true); interlace <- Seq(false,true) do
+      val m = new Machine(Cartridge.parse(rom(pal=pal)))
+      if interlace then m.write(0x2133,1)
+      def nanos(clocks: Int) = clocks*1000000000L/m.clock
+      val nominal = m.lines*1364
+      m.frame(false)
+      assertEquals(m.frameNanos,nanos(nominal + (if pal && interlace then 4 else if !pal && !interlace then -4 else 0)))
+      m.frame(false)
+      assertEquals(m.frameNanos,nanos(nominal + (if interlace then 1364 else 0)))
+  }
+  test("DSP-2 tile conversion, overlay, reversal, unsigned product and downsampling") {
+    val m = board(0x20,5)
+    def send(data: Int*): Unit = data.foreach(v => m.write(0x206000,v))
+    def read(n: Int) = List.fill(n)(m.read(0xa08000))
+    send(1)
+    for _ <- 0 until 8 do send(0x01,0x23,0x45,0x6f)
+    assertEquals(read(32),List.fill(8)(List(0x55,0x33)).flatten ++ List.fill(8)(List(15,1)).flatten)
+    send(3,15,5,2,0x12,0x34,0xf5,0x6f)
+    assertEquals(read(2),List(0x15,0x64))
+    send(6,0,6,2,0x12,0x34)
+    assertEquals(read(2),List(0x43,0x21))
+    send(9,255,255,255,255)
+    assertEquals(read(4),List(1,0,254,255))
+    send(13,8,2,0x01,0x23,0x45,0x67)
+    assertEquals(read(2),List(0x02,0x46))
+  }
+  test("S-DD1 page selection changes the DMA source, incrementing reads stay raw") {
+    val b = rom().padTo(0x200000,0.toByte)
+    b(0x7fd5) = 0x22
+    b(0x7fd6) = 0x43
+    b(0x100011) = 42
+    b(0x100012) = 97
+    val m = new Machine(Cartridge.parse(b))
+    m.write(0x804804,1)
+    assertEquals(m.read(0xc00011),42)
+    m.write(0x4800,1)
+    m.write(0x4801,1)
+    Seq(0,0x80,17,0,0xc0,2,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+    m.write(0x420b,1)
+    assertEquals(m.wram.take(2).toList,List[Byte](42,97))
+    m.write(0x4804,0)
+    assertEquals(m.read(0xc00011),0)
+  }
+  test("Eight SDL virtual pads remain independent through two multitaps") {
+    val sdl = com.sun.jna.Native.load(java.nio.file.Path.of("native/SDL2.dll").toAbsolutePath.toString,classOf[VirtualSdl])
+    val pref = Preferences.userRoot().node("sc-snes-tests/"+java.util.UUID.randomUUID())
+    val usb = new Pads(sdl,pref,i => sdl.SDL_JoystickIsVirtual(i) != 0)
+    val devices = Vector.fill(8)(sdl.SDL_JoystickAttachVirtual(0,2,12,1))
+    try
+      assert(devices.forall(_ >= 0))
+      usb.poll()
+      val m = new Machine(Cartridge.parse(rom()))
+      for p <- m.ports do p.kind = DeviceKind.Multitap
+      for i <- 0 until 8 do
+        val joy = usb.device(i).get.joy
+        assertEquals(sdl.SDL_JoystickSetVirtualButton(joy,List(1,0,8,9,2,3,4,5)(i),1),0)
+      usb.poll()
+      for i <- 0 until 8 do m.pads(i) = usb.device(i).get.mask
+      m.write(0x4016,1); m.write(0x4016,0)
+      def pair(reg: Int) = (0 until 16).foldLeft((0,0)) { case ((a,b),_) =>
+        val bits = m.read(reg)
+        (2*a+(bits & 1),2*b+((bits >> 1) & 1))
+      }
+      assertEquals(pair(0x4016),(0x8000,0x40))
+      assertEquals(pair(0x4017),(0x4000,0x2000))
+      m.write(0x4201,0)
+      assertEquals(pair(0x4016),(0x20,0x10))
+      assertEquals(pair(0x4017),(0x1000,0x80))
+    finally
+      devices.reverse.filter(_ >= 0).foreach(i => sdl.SDL_JoystickDetachVirtual(i))
+      usb.close()
+      pref.removeNode()
   }

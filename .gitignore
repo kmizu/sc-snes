@@ -10,4 +10,5 @@ videos/
 *.smc
 *.fig
 *.srm
+*.rtc
 *.state

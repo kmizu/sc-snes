@@ -1,5 +1,29 @@
 package scsnes
 
+/** Four BRR samples share a fractional phase. The windowed sinc reproduces
+  * the 512 measured S-DSP coefficients after normalizing each phase. */
+private[scsnes] object Gaussian:
+  private val table =
+    val curve = Array.tabulate(512) { i =>
+      val distance = 511.5-i
+      val angle = math.Pi*distance/1023
+      val window = 0.42 + 0.5*math.cos(2*angle) + 0.08*math.cos(4*angle)
+      window*math.sin(math.Pi*distance/800)/distance
+    }
+    Array.tabulate(512) { i =>
+      val j = i & 255
+      val scale = curve(j)+curve(255-j)+curve(256+j)+curve(511-j)
+      math.round(2048*curve(i)/scale).toInt
+    }
+
+  def coefficient(i: Int): Int = table(i)
+  def apply(phase: Int,a: Int,b: Int,c: Int,d: Int): Int =
+    val partial = ((a*table(255-phase)) >> 11) + ((b*table(511-phase)) >> 11) +
+      ((c*table(256+phase)) >> 11)
+    // Wrap after three taps, saturate only after the last addition.
+    val result = partial.toShort.toInt + ((d*table(phase)) >> 11)
+    math.max(-32768,math.min(32767,result)) & ~1
+
 /** S-DSP approximation at 32 kHz. Each voice has its own BRR history,
   * pitch accumulator and ADSR/GAIN envelope. */
 final class Dsp(ram: Array[Int]):
@@ -23,7 +47,7 @@ final class Dsp(ram: Array[Int]):
   private final class Voice(n: Int):
     val base = n*16
     val bit = 1 << n
-    private var addr, index, prev, older, frac, env, state = 0
+    private var addr, index, prev, older, third, fourth, frac, env, state = 0
     private var active = false
     private def directory = (reg(0x5d) << 8) + reg(base+4)*4
     private def decode(): Unit =
@@ -38,6 +62,8 @@ final class Dsp(ram: Array[Int]):
         case 8 => sample += prev - o + (o >> 4) + ((-3*prev) >> 6)
         case 12 => sample += prev - o + ((-13*prev) >> 7) + ((3*o) >> 4)
         case _ => ()
+      fourth = third
+      third = older
       older = prev
       prev = (clamp(sample) << 1).toShort.toInt
       index += 1
@@ -76,7 +102,7 @@ final class Dsp(ram: Array[Int]):
         active = true
         addr = word(directory)
         reg(0x7c) &= ~bit
-        older = 0; prev = 0; index = 0; frac = 0; env = 0; state = 0
+        fourth = 0; third = 0; older = 0; prev = 0; index = 0; frac = 0; env = 0; state = 0
         decode()
       if (reg(0x6c) & 128) != 0 then active = false
       var out = 0
@@ -85,11 +111,11 @@ final class Dsp(ram: Array[Int]):
         var pitch = reg(base+2) | ((reg(base+3) & 63) << 8)
         if n != 0 && (reg(0x2d) & bit) != 0 then pitch += (last*pitch) >> 15
         frac += math.min(pitch,16383)
-        while frac >= 4096 do
+        while frac >= 4096 && active do
           frac -= 4096
           decode()
         val raw = if (reg(0x3d) & bit) != 0 then (noise << 1).toShort.toInt
-                  else older + (((prev-older)*frac) >> 12)
+                  else Gaussian((frac >> 4) & 255,fourth,third,older,prev)
         out = ((raw*env) >> 11) & ~1
       reg(base+8) = if active then env >> 4 else 0
       reg(base+9) = (out >> 8) & 255
@@ -99,12 +125,12 @@ final class Dsp(ram: Array[Int]):
   private def mix(side: Int, dry: Int, send: Int): Unit =
     val addr = ((reg(0x6d) << 8) + echoPos + side*2) & 65535
     val hist = history(side)
-    hist(ring) = word(addr).toShort.toInt
+    hist(ring) = word(addr).toShort.toInt >> 1
     var total, i = 0
-    while i < 8 do
-      total += (hist((ring+i+1) & 7)*signed(i*16+15)) >> 7
+    while i < 7 do
+      total += (hist((ring+i+1) & 7)*signed(i*16+15)) >> 6
       i += 1
-    val wet = clamp(total)
+    val wet = clamp(total.toShort.toInt + ((hist(ring)*signed(127)) >> 6)) & ~1
     if (reg(0x6c) & 32) == 0 then
       val value = clamp(send + ((wet*signed(13)) >> 7))
       ram(addr) = value & 254

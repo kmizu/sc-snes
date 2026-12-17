@@ -1087,6 +1087,70 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(m.read(0x3000+base+2),second)
   }
 
+  test("SA-1 local linear BW-RAM extends through 5F without exposing LoROM aliases to the host") {
+    val m = board(0x23,0x35)
+    val s = m.expansion.asInstanceOf[Sa1]
+    s.write(0x2227,128)
+    for bank <- 0x50 to 0x5f do
+      s.write((bank << 16) | 0x0123,bank)
+      assertEquals(m.read(0x400123),bank)
+      s.write(0x001000,0x99)
+      assertEquals(s.read((bank << 16) | 0x8123),bank)
+    for bank <- 0x50 to 0x7d; low <- Seq(0x0123,0x8123) do
+      val addr = (bank << 16) | low
+      m.write(addr,0xa6)
+      assertEquals(m.read(addr),0xa6)
+      assertEquals(m.read(0x400123),0x5f)
+    m.write(0x7e0123,0xdb)
+    assertEquals(m.read(0x0123),0xdb)
+  }
+
+  test("SA-1 boards without BW-RAM leave the two linear read buses independent") {
+    val b = rom()
+    b(0x7fd5) = 0x23
+    b(0x7fd6) = 0x33
+    b(0x7fd8) = 0
+    val m = new Machine(Cartridge.parse(b))
+    val s = m.expansion.asInstanceOf[Sa1]
+    for addr <- Seq(0x006000,0xbf7fff,0x400000,0x4fffff) do
+      m.write(addr,0x36)
+      s.write(addr,0x79)
+      assertEquals(m.read(addr),0x36)
+      assertEquals(s.read(addr),0x79)
+  }
+
+  test("SA-1 variable-bit reads decode each byte independently without accessing MMIO") {
+    val b = rom()
+    b(0x7fd5) = 0x23
+    b(0x7fd6) = 0x35
+    b(0x7fd8) = 5
+    val m = new Machine(Cartridge.parse(b))
+    val s = m.expansion.asInstanceOf[Sa1]
+    s.write(0x222a,255)
+    s.write(0x7ff,0x12)
+    s.write(0,0x34)
+    s.write(0x30c,0x56)
+    m.write(0x2226,128)
+    m.write(0x406000,0xab)
+    m.write(0x407fff,0xcd)
+    s.write(0x2225,0x80)
+    def stream(addr: Int,shift: Int = 0): Int =
+      s.write(0x2259,addr & 255)
+      s.write(0x225a,(addr >> 8) & 255)
+      s.write(0x225b,addr >> 16)
+      if shift != 0 then s.write(0x2258,shift)
+      s.read(0x230c) | (s.read(0x230d) << 8)
+    assertEquals(stream(0x0007ff),0xff12)
+    assertEquals(stream(0x8037ff),0xff12)
+    assertEquals(stream(0x00230c),0xffff)
+    assertEquals(stream(0x500000),0xffff)
+    assertEquals(stream(0x600000),0xffff)
+    assertEquals(stream(0x805fff),0xabff)
+    assertEquals(stream(0x007fff),0x78cd)
+    assertEquals(stream(0x007fff,4),0x878c)
+    assertEquals(stream(0x4fffff),0xffcd)
+  }
+
   test("SA-1 type 1 conversion follows the host BW-RAM window without changing the save") {
     for (depth,format) <- Seq((2,2),(4,1),(8,0)) do
       val b = rom()

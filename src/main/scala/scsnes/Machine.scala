@@ -201,6 +201,9 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       else if (bank & 64) == 0 && lo < 0x6000 then
         if lo < 0x2000 then wram(lo) & 255 else readIO(lo)
       else if cart.turbo.nonEmpty then cart.turbo.get.read(addr,busValue)
+      // The SA-1 decoder owns the whole cartridge map. Unselected
+      // banks must not fall through to ordinary LoROM or SRAM mirrors.
+      else if cart.sa1 then busValue
       else
         val index = cart.ramIndex(bank,lo)
         if index >= 0 then cart.ram(index) & 255

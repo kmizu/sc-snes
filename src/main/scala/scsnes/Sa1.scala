@@ -48,7 +48,9 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
   // The host can source character DMA from either the linear mapping
   // or the 8 KiB page selected by BMAPS. Conversion uses physical offsets.
   private def readLinear(at: Int,dma: Boolean): Int =
-    if converting && dma then convertByte(at & 0x3ffff) else bwRead(at)
+    if bw.isEmpty then -1
+    else if converting && dma then convertByte(at & 0x3ffff)
+    else bwRead(at)
   private def bwWrite(at: Int,value: Int,local: Boolean): Unit =
     val idx = at & (bw.length-1)
     val permit = reg(if local then 39 else 38) >= 128 || idx >= (256 << (reg(40) & 15))
@@ -92,7 +94,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
         if index < 0 then readRom(addr) else reg(index+(a & 1))
       else -1
     else if bank >= 192 then readRom(addr)
-    else if bank < 80 then readLinear(addr,dma)
+    else if bank < (if local then 0x60 else 0x50) then readLinear(addr,dma)
     else if local && bank >= 96 && bank < 112 then pixel(addr & 0xfffff)
     else -1
 
@@ -107,7 +109,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
       else if a >= 0x6000 && a < 0x8000 then
         val offset = window(a,local)
         if local && reg(37) >= 128 then setPixel(offset,value) else bwWrite(offset,value,local)
-    else if bank < 80 then bwWrite(addr,value,local)
+    else if bank < (if local then 0x60 else 0x50) then bwWrite(addr,value,local)
     else if local && bank >= 96 && bank < 112 then setPixel(addr & 0xfffff,value)
 
   private var localBus = 255
@@ -133,8 +135,11 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     def data(n: Int): Int =
       val pos = n & 0xffffff
       if (pos & 0x408000) == 0x008000 || pos >= 0xc00000 then readRom(pos)
-      else if (pos >> 20) == 4 then bwRead(pos)
-      else iram(pos & 2047)
+      // The variable-bit reader uses a separate decoder: no MMIO side
+      // effects, bitmap unpacking or BMAP page translation.
+      else if (pos >> 20) == 4 || (pos & 0x40e000) == 0x6000 then bwRead(pos)
+      else if (pos & 0x40f800) == 0 || (pos & 0x40f800) == 0x3000 then iram(pos & 2047)
+      else 255
     val window = data(a) | (data(a+1) << 8) | (data(a+2) << 16)
     window >>> (bitPos & 7)
   private def ioRead(i: Int): Int = i match

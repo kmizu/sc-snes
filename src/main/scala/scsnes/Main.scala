@@ -1,0 +1,547 @@
+package scsnes
+
+import java.nio.file.{Files,Path}
+import java.util.{Arrays,Locale}
+import java.util.prefs.Preferences
+import javax.sound.sampled.{AudioFormat, AudioSystem, SourceDataLine}
+import javafx.animation.AnimationTimer
+import javafx.application.{Application,Platform}
+import javafx.geometry.{Insets,Pos}
+import javafx.scene.{Node,Scene}
+import javafx.scene.control.*
+import javafx.scene.canvas.Canvas
+import javafx.scene.image.{ImageView,PixelFormat,WritableImage}
+import javafx.scene.input.{KeyCode,KeyEvent,TransferMode}
+import javafx.scene.layout.*
+import javafx.stage.{FileChooser,Stage}
+import scala.util.control.NonFatal
+import scala.jdk.CollectionConverters.*
+
+object Main:
+  def main(args: Array[String]): Unit = Application.launch(classOf[Player],args*)
+
+final class Sound extends AutoCloseable:
+  private val format = new AudioFormat(32000f,16,2,true,false)
+  private val line: SourceDataLine = AudioSystem.getSourceDataLine(format)
+  line.open(format,12800)
+  line.start()
+  def play(dsp: Dsp): Unit =
+    val bytes = dsp.samples*4
+    if line.available() >= bytes then line.write(dsp.pcm,0,bytes)
+  def flush(): Unit = line.flush()
+  def close(): Unit = line.close()
+
+class Player extends Application:
+  private val pref = Preferences.userRoot().node(sys.props.getOrElse("scsnes.prefs","sc-snes"))
+  private val saves = Path.of(sys.props.getOrElse("scsnes.saves",Path.of(sys.props("user.home"),".sc-snes","saves").toString))
+  private var ja = pref.get("language",Locale.getDefault.getLanguage) == "ja"
+  private def tr(jp: String,en: String): String = if ja then jp else en
+  private var autoPause = pref.getBoolean("autoPause",true)
+  private var muted = pref.getBoolean("mute",false)
+  private var square = pref.getBoolean("square",false)
+  private var stage: Stage = scala.compiletime.uninitialized
+  private var audio: Option[Sound] = None
+  private var usb: Option[Pads] = None
+  private var current: Option[Machine] = None
+  private var path: Option[Path] = None
+  private var snapshot = Array.emptyByteArray
+  private val devices = Array.tabulate(2)(i =>
+    DeviceKind.values.find(_.toString == pref.get("port"+i,"Pad")).getOrElse(DeviceKind.Pad))
+  private var mousePort = -1
+  private var mouseX, mouseY = 0
+  private def pointer = devices.indexWhere(k => k == DeviceKind.Mouse || k == DeviceKind.Scope || k == DeviceKind.Justifier)
+  private def configurePorts(): Unit =
+    mousePort = -1
+    current.foreach { m =>
+      for i <- 0 to 1 do
+        m.ports(i).release()
+        m.ports(i).kind = devices(i)
+      m.ports(1).turbo = pref.getBoolean("scopeTurbo",false)
+    }
+  private def updatePointer(e: javafx.scene.input.MouseEvent): Unit =
+    val i = pointer
+    if i < 0 then return
+    current.foreach { m =>
+      val port = m.ports(i)
+      val x = math.floor(e.getX*256/display.getWidth).toInt
+      val y = math.floor(e.getY*m.ppu.height/display.getHeight).toInt
+      if port.kind == DeviceKind.Mouse && mousePort == i then port.move(x-mouseX,y-mouseY)
+      mousePort = i; mouseX = x; mouseY = y
+      port.x = x; port.y = if y < m.ppu.height then y else -1
+      port.left = e.isPrimaryButtonDown; port.right = e.isSecondaryButtonDown
+      port.pause = e.isMiddleButtonDown
+    }
+  private var keys = 0
+  private var paused, modal, busy = false
+  private var due, savedAt, measured = 0L
+  private var frames, fps = 0
+  private var mappingUpdate: () => Unit = () => ()
+  private val css = getClass.getResource("/style.css").toExternalForm
+  private val root = new BorderPane
+  private val view = new StackPane
+  private val display = new Canvas
+  private var source: Option[WritableImage] = None
+  private val overlay = new Label
+  private val open = new Button
+  private val hint = new Label
+  private val state, details, inputs = new Label
+  private val footer = new HBox
+  private val menus = new MenuBar
+  private val pauseItem = new MenuItem
+  private val resetItem = new MenuItem
+  private val unloadItem = new MenuItem
+  private val home = new StackPane
+  private val art = new ImageView(Artwork.horizon())
+  private val logo = new ImageView(Artwork.title())
+  private val homeControls = new VBox(18)
+  private val timer = new AnimationTimer:
+    override def handle(now: Long): Unit = pulse(now)
+
+  private def pulse(now: Long): Unit =
+    if busy then return
+    busy = true
+    try
+      usb.foreach(_.poll())
+      mappingUpdate()
+      val names = (0 until 8).flatMap(i => usb.flatMap(_.device(i)).map(d => s"P${i+1}  ${d.name}"))
+      inputs.setText(if usb.isEmpty then tr("USB入力なし","USB unavailable")
+        else if names.isEmpty then tr("キーボード","Keyboard") else names.mkString("   "))
+      val running = current.isDefined && !paused && !modal && (!autoPause || stage.isFocused) && !stage.isIconified
+      overlay.setVisible(current.isDefined && !running)
+      if running then
+        val m = current.get
+        if due == 0 || now-due > m.frameNanos*4 then due = now
+        var updated = false
+        while now >= due do
+          for i <- m.pads.indices do
+            val pad = usb.flatMap(_.device(i)).fold(0)(_.mask)
+            m.pads(i) = if stage.isFocused then Buttons.clean(pad | (if i == 0 then keys else 0)) else 0
+          m.frame()
+          if !muted then audio.foreach(_.play(m.apu.dsp))
+          due += m.frameNanos
+          frames += 1
+          updated = true
+        if updated then present(m.ppu)
+        if now-savedAt > 5000000000L then
+          savedAt = now
+          save()
+        if now-measured >= 1000000000L then
+          fps = math.round(frames*1e9/(now-measured)).toInt
+          measured = now
+          frames = 0
+          refresh()
+      else
+        if due != 0 then audio.foreach(_.flush())
+        due = 0
+        frames = 0
+        measured = now
+    catch
+      case NonFatal(e) =>
+        paused = true
+        refresh()
+        Platform.runLater(() => problem(tr("実行中にエラーが発生したよ","Emulation error"),e))
+    finally busy = false
+
+  private def present(p: Ppu): Unit =
+    val image = source.filter(img => img.getWidth == p.width && img.getHeight == p.rows).getOrElse {
+      val img = new WritableImage(p.width,p.rows)
+      source = Some(img)
+      resize()
+      img
+    }
+    image.getPixelWriter.setPixels(0,0,p.width,p.rows,PixelFormat.getIntArgbPreInstance,p.pixels,0,512)
+    paint()
+
+  private def paint(): Unit =
+    val g = display.getGraphicsContext2D
+    g.setImageSmoothing(false)
+    source match
+      case Some(img) => g.drawImage(img,0,0,display.getWidth,display.getHeight)
+      case None => g.clearRect(0,0,display.getWidth,display.getHeight)
+
+  private def resize(): Unit =
+    val w = view.getWidth
+    val h = view.getHeight
+    if w < 1 || h < 1 then return
+    art.setFitWidth(w)
+    art.setFitHeight(h)
+    logo.setFitWidth(math.min(476,math.min(w*0.58,h*0.93)))
+    homeControls.setTranslateY(-h*0.07)
+    val ratio = if square then 256.0/current.fold(224)(_.ppu.height) else 4.0/3
+    display.setWidth(math.floor(math.min(w,h*ratio)))
+    display.setHeight(math.floor(math.min(h,w/ratio)))
+    display.relocate(math.floor((w-display.getWidth)/2),math.floor((h-display.getHeight)/2))
+    paint()
+
+  private def save(): Unit = current.foreach { m =>
+    if m.cart.battery && !Arrays.equals(m.cart.ram,snapshot) then
+      m.cart.save(saves)
+      snapshot = m.cart.ram.clone()
+  }
+
+  private def suspend(body: => Unit): Unit =
+    val was = modal
+    modal = true
+    keys = 0
+    try body
+    finally
+      modal = was
+      due = 0
+
+  private def alert(kind: Alert.AlertType,heading: String,body: String): Unit = suspend {
+    val box = new Alert(kind)
+    box.initOwner(stage)
+    box.setTitle("sc-snes")
+    box.setHeaderText(heading)
+    box.setContentText(body)
+    box.getDialogPane.getStylesheets.add(css)
+    box.getDialogPane.setPrefWidth(455)
+    box.getDialogPane.lookupButton(ButtonType.OK).asInstanceOf[Button].setText("OK")
+    box.showAndWait()
+  }
+  private def problem(heading: String,e: Throwable): Unit =
+    e.printStackTrace()
+    alert(Alert.AlertType.ERROR,heading,Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
+
+  private def choose(): Unit = suspend {
+    val fc = new FileChooser
+    fc.setTitle(tr("ROMを開く","Open ROM"))
+    fc.getExtensionFilters.add(new FileChooser.ExtensionFilter("SNES ROM","*.sfc","*.smc","*.fig","*.zip"))
+    val dir = Path.of(pref.get("dir",sys.props("user.home")))
+    if Files.isDirectory(dir) then fc.setInitialDirectory(dir.toFile)
+    Option(fc.showOpenDialog(stage)).foreach(f => load(f.toPath))
+  }
+
+  private def load(file: Path): Unit =
+    try
+      val cart = Cartridge.load(file)
+      if !cart.supported then
+        alert(Alert.AlertType.WARNING,tr("未対応のカートリッジ","Unsupported expansion hardware"),
+          tr("このROMのカートリッジ形式にはまだ対応していないため、起動できないよ。","This ROM may require a cartridge expansion chip and was not started.") +
+          f"\n${cart.title}   ·   ${cart.mapping}   ·   $$FFD6 = ${cart.chip}%02X")
+        return
+      save()
+      cart.restore(saves)
+      val machine = new Machine(cart)
+      current = Some(machine)
+      snapshot = cart.ram.clone()
+      path = Some(file.toAbsolutePath)
+      val recent = (path.get.toString +: history.filterNot(_ == path.get.toString)).take(6)
+      recent.zipWithIndex.foreach((s,i) => pref.put("recent"+i,s))
+      pref.put("dir",path.get.getParent.toString)
+      startGame()
+    catch
+      case NonFatal(e) => problem(tr("ROMやセーブデータを読み書きできなかったよ","Could not open ROM or access save data"),e)
+
+  private def startGame(): Unit =
+    configurePorts()
+    if audio.isEmpty then
+      try audio = Some(new Sound)
+      catch case NonFatal(e) => e.printStackTrace()
+    audio.foreach(_.flush())
+    source = None
+    paint()
+    keys = 0
+    paused = false
+    frames = 0; fps = 0; measured = 0; due = 0
+    buildMenus()
+    refresh()
+    view.requestFocus()
+
+  private def reset(): Unit = current.foreach { old =>
+    current = Some(new Machine(old.cart))
+    startGame()
+  }
+  private def unload(): Unit =
+    try
+      save()
+      current = None
+      path = None
+      source = None
+      paint()
+      audio.foreach(_.flush())
+      stage.setFullScreen(false)
+      refresh()
+    catch case NonFatal(e) => problem(tr("セーブに失敗したよ","Save failed"),e)
+
+  private def pause(): Unit = if current.nonEmpty then
+    paused = !paused
+    keys = 0
+    refresh()
+  private def toggleMute(): Unit =
+    muted = !muted
+    pref.putBoolean("mute",muted)
+    audio.foreach(_.flush())
+    refresh()
+
+  private def history = (0 until 6).map(i => pref.get("recent"+i,"")).filter(_.nonEmpty)
+  private def item(text: String,shortcut: String = "")(action: => Unit): MenuItem =
+    val m = new MenuItem(text)
+    if shortcut.nonEmpty then m.setAccelerator(javafx.scene.input.KeyCombination.valueOf(shortcut))
+    m.setOnAction(_ => action)
+    m
+  private def buildMenus(): Unit =
+    menus.getMenus.asScala.foreach(_.getItems.clear())
+    val file = new Menu(tr("ファイル","File"))
+    val recent = new Menu(tr("最近開いたROM","Recent ROMs"))
+    history.foreach { entry =>
+      val f = Path.of(entry)
+      val it = item(f.getFileName.toString) { load(f) }
+      it.setMnemonicParsing(false)
+      recent.getItems.add(it)
+    }
+    recent.setDisable(history.isEmpty)
+    unloadItem.setText(tr("ROMを閉じる","Close ROM"))
+    unloadItem.setOnAction(_ => unload())
+    file.getItems.addAll(item(tr("ROMを開く…","Open ROM…"),"Ctrl+O")(choose()),recent,unloadItem,
+      new SeparatorMenuItem,item(tr("終了","Quit"),"Ctrl+Q")(stage.close()))
+    val game = new Menu(tr("ゲーム","Game"))
+    pauseItem.setOnAction(_ => pause())
+    pauseItem.setAccelerator(javafx.scene.input.KeyCombination.valueOf("Space"))
+    resetItem.setText(tr("リセット","Reset"))
+    resetItem.setAccelerator(javafx.scene.input.KeyCombination.valueOf("Ctrl+R"))
+    resetItem.setOnAction(_ => reset())
+    val sound = new CheckMenuItem(tr("ミュート","Mute"))
+    sound.setSelected(muted)
+    sound.setAccelerator(javafx.scene.input.KeyCombination.valueOf("Ctrl+M"))
+    sound.setOnAction(_ => toggleMute())
+    val focus = new CheckMenuItem(tr("ウィンドウを離れたら一時停止","Pause in background"))
+    focus.setSelected(autoPause)
+    focus.setOnAction { _ =>
+      autoPause = focus.isSelected
+      pref.putBoolean("autoPause",autoPause)
+    }
+    game.getItems.addAll(pauseItem,resetItem,sound,focus)
+    val screen = new Menu(tr("表示","View"))
+    val pixel = new CheckMenuItem(tr("正方形ピクセル","Square pixels"))
+    pixel.setSelected(square)
+    pixel.setOnAction { _ =>
+      square = pixel.isSelected
+      pref.putBoolean("square",square)
+      resize()
+    }
+    screen.getItems.addAll(item(tr("全画面","Full screen"),"F11")(stage.setFullScreen(!stage.isFullScreen)),pixel)
+    val input = new Menu(tr("入力","Input"))
+    input.getItems.add(item(tr("コントローラとキー…","Controllers and keys…"),"Ctrl+I")(configure()))
+    def deviceName(k: DeviceKind): String = k match
+      case DeviceKind.Pad => tr("標準パッド","Gamepad")
+      case DeviceKind.Empty => tr("未接続","Disconnected")
+      case DeviceKind.Mouse => tr("スーパーファミコンマウス","SNES Mouse")
+      case DeviceKind.Multitap => tr("マルチタップ","Multitap")
+      case DeviceKind.Scope => tr("スーパースコープ","Super Scope")
+      case DeviceKind.Justifier => "Justifier"
+    for i <- devices.indices do
+      val menu = new Menu(tr("ポート ","Port ")+(i+1))
+      val group = new ToggleGroup
+      for k <- DeviceKind.values if i == 1 || (k != DeviceKind.Scope && k != DeviceKind.Justifier) do
+        val entry = new RadioMenuItem(deviceName(k))
+        entry.setToggleGroup(group)
+        entry.setSelected(k == devices(i))
+        entry.setOnAction { _ =>
+          devices(i) = k
+          val pointing = Set(DeviceKind.Mouse,DeviceKind.Scope,DeviceKind.Justifier)
+          if pointing(k) && pointing(devices(1-i)) then devices(1-i) = DeviceKind.Pad
+          for j <- devices.indices do pref.put("port"+j,devices(j).toString)
+          configurePorts()
+          buildMenus()
+        }
+        menu.getItems.add(entry)
+      input.getItems.add(menu)
+    val turbo = new CheckMenuItem(tr("スーパースコープ連射","Super Scope turbo"))
+    turbo.setSelected(pref.getBoolean("scopeTurbo",false))
+    turbo.setDisable(devices(1) != DeviceKind.Scope)
+    turbo.setOnAction { _ =>
+      pref.putBoolean("scopeTurbo",turbo.isSelected)
+      current.foreach(_.ports(1).turbo = turbo.isSelected)
+    }
+    input.getItems.add(turbo)
+    val locale = new Menu(tr("言語","Language"))
+    def language(japanese: Boolean): Unit =
+      ja = japanese
+      pref.put("language",if ja then "ja" else "en")
+      buildMenus()
+      refresh()
+    locale.getItems.addAll(item("日本語")(language(true)),item("English")(language(false)))
+    val help = new Menu(tr("ヘルプ","Help"))
+    help.getItems.add(item(tr("sc-snes について","About sc-snes")){
+      alert(Alert.AlertType.INFORMATION,"sc-snes   1.0",tr(
+        "Scala 3 製のスーパーファミコンエミュレータ\n\nROMを画面にドロップして開始。ゲーム内のセーブデータは自動で保存するよ。\n\n保存先\n",
+        "SNES emulator written in Scala 3\n\nDrop a ROM to play. Battery-backed game saves are stored automatically in\n\n") +
+        saves + "\n\nJavaFX  ·  SDL2  ·  JNA")
+    })
+    menus.getMenus.setAll(file,game,screen,input,locale,help)
+  private def refresh(): Unit =
+    val idle = current.isEmpty
+    home.setVisible(idle)
+    display.setVisible(!idle)
+    pauseItem.setDisable(idle)
+    resetItem.setDisable(idle)
+    unloadItem.setDisable(idle)
+    pauseItem.setText(if paused then tr("再開","Resume") else tr("一時停止","Pause"))
+    overlay.setText(tr("一時停止","Paused"))
+    open.setText(tr("▶   ROMを開く","▶   Open ROM"))
+    hint.setText(tr("ここにROMをドロップ   ·   SFC / SMC / FIG / ZIP","Drop a ROM here   ·   SFC / SMC / FIG / ZIP"))
+    state.setText(if idle then tr("●  待機中","●  Ready") else if paused || (autoPause && !stage.isFocused) then tr("Ⅱ  一時停止","Ⅱ  Paused") else tr("●  実行中","●  Playing"))
+    stage.setTitle(path.fold("sc-snes")(f => s"${f.getFileName}   —   sc-snes"))
+    details.setText(current.fold("") { m =>
+      val region = if m.cart.pal then "PAL" else "NTSC"
+      val sound = if muted then tr("  ·  ミュート","  ·  Muted") else if audio.isEmpty then tr("  ·  音声出力なし","  ·  No audio") else ""
+      s"${m.cart.hardware}  ·  $region  ·  $fps fps$sound"
+    })
+    stage.setFullScreenExitHint(tr("Esc で全画面を終了","Press Esc to leave full screen"))
+
+  private def configure(): Unit = suspend {
+    val dialog = new Dialog[ButtonType]
+    dialog.initOwner(stage)
+    dialog.setTitle(tr("コントローラとキー","Controllers and keys"))
+    val pane = dialog.getDialogPane
+    pane.getStylesheets.add(css)
+    pane.getButtonTypes.add(ButtonType.CLOSE)
+    pane.lookupButton(ButtonType.CLOSE).asInstanceOf[Button].setText(tr("閉じる","Close"))
+    val grid = new GridPane
+    grid.setHgap(22); grid.setVgap(5)
+    val deviceNames = new Label
+    val note = new Label(tr("割り当てを変えるには、表のボタンを選んでパッドのキーを押してね。","Choose a cell, then press a button or move a stick on that pad."))
+    note.getStyleClass.add("hint")
+    val players = if devices(0) == DeviceKind.Multitap then 8 else if devices(1) == DeviceKind.Multitap then 5 else 2
+    (Seq("SNES",tr("キー  ·  1P","Keys  ·  P1")) ++ (1 to players).map(i => s"USB  ${i}P")).zipWithIndex.foreach { (s,i) =>
+      val title = new Label(s)
+      title.getStyleClass.add("pad-title")
+      grid.add(title,i,0)
+    }
+    var listen = -1
+    var held = Set.empty[Int]
+    val cells = Array.tabulate(players,12) { (port,i) =>
+      if port == 0 then
+        grid.add(new Label(Buttons.labels(i)),0,i+1)
+        grid.add(new Label(Buttons.keys(i).getName),1,i+1)
+      val button = new Button
+      button.getStyleClass.add("pad-button")
+      button.setOnAction { _ =>
+        val id = port*12+i
+        listen = if listen == id then -1 else id
+        held = usb.flatMap(_.device(port)).fold(Set.empty[Int])(_.raw)
+      }
+      grid.add(button,2+port,i+1)
+      button
+    }
+    val clear = new Button(tr("初期設定に戻す","Reset mappings"))
+    clear.setOnAction { _ =>
+      listen = -1
+      for port <- 0 until players do usb.flatMap(_.device(port)).foreach(_.clear())
+    }
+    mappingUpdate = () =>
+      deviceNames.setText(inputs.getText)
+      for port <- 0 until players do
+        val pad = usb.flatMap(_.device(port))
+        if listen >= 0 && listen/12 == port then
+          pad match
+            case None => listen = -1
+            case Some(d) =>
+              val pressed = d.raw
+              (pressed -- held).headOption.foreach { code =>
+                d.bind(listen%12,code)
+                listen = -1
+              }
+              held = pressed
+        for i <- 0 until 12 do
+          val cell = cells(port)(i)
+          cell.setDisable(pad.isEmpty)
+          val code = pad.fold(-1)(_.binding(i))
+          val active = pad.exists(d => (d.mask & Buttons.mask(i)) != 0)
+          if active != cell.getStyleClass.contains("active") then
+            if active then cell.getStyleClass.add("active") else cell.getStyleClass.remove("active")
+          cell.setText(if pad.isEmpty then "—" else if listen == port*12+i then "…" else
+            if code < 0 then tr("自動","Auto") else if code < 64 then s"B$code"
+            else if code < 80 then "H"+(code-64) else "Axis "+((code-80)/2)+(if code%2 == 0 then "−" else "+"))
+    mappingUpdate()
+    val content = new VBox(12,deviceNames,grid,note,clear)
+    content.setPadding(new Insets(12))
+    val scroll = new ScrollPane(content)
+    scroll.setFitToWidth(true)
+    scroll.setPrefViewportWidth(math.min(content.prefWidth(-1)+24,javafx.stage.Screen.getPrimary.getVisualBounds.getWidth-140))
+    scroll.setPrefViewportHeight(math.min(620,javafx.stage.Screen.getPrimary.getVisualBounds.getHeight-150))
+    pane.setContent(scroll)
+    try dialog.showAndWait()
+    finally mappingUpdate = () => ()
+  }
+
+  override def start(window: Stage): Unit =
+    stage = window
+    try usb = Some(new Pads(Pads.load(),pref))
+    catch
+      case e: LinkageError => e.printStackTrace()
+      case NonFatal(e) => e.printStackTrace()
+    Seq(16,32,48,64,128,256).foreach(n => stage.getIcons.add(Artwork.icon(n)))
+    open.getStyleClass.add("open")
+    open.setOnAction(_ => choose())
+    hint.getStyleClass.add("drop")
+    art.setSmooth(false); logo.setSmooth(false); logo.setPreserveRatio(true)
+    art.setManaged(false)
+    homeControls.getChildren.addAll(logo,open,hint)
+    homeControls.setAlignment(Pos.CENTER)
+    home.getChildren.addAll(art,homeControls)
+    display.setManaged(false)
+    overlay.getStyleClass.add("pause")
+    overlay.setVisible(false)
+    view.setStyle("-fx-background-color: black;")
+    view.setMinSize(0,0)
+    view.getChildren.addAll(display,home,overlay)
+    view.widthProperty.addListener((_,_,_) => resize())
+    view.heightProperty.addListener((_,_,_) => resize())
+    display.setOnMouseMoved(updatePointer)
+    display.setOnMousePressed(updatePointer)
+    display.setOnMouseReleased(updatePointer)
+    display.setOnMouseDragged(updatePointer)
+    display.setOnMouseExited { _ =>
+      mousePort = -1
+      if pointer >= 0 then current.foreach(m => m.ports(pointer).x = -1)
+    }
+    view.setOnMouseClicked(e => if pointer < 0 && e.getClickCount == 2 && current.isDefined then stage.setFullScreen(!stage.isFullScreen))
+    state.getStyleClass.add("state")
+    val space = new Region
+    HBox.setHgrow(space,Priority.ALWAYS)
+    inputs.setMaxWidth(320)
+    footer.getStyleClass.add("chrome")
+    footer.getChildren.addAll(state,details,space,inputs)
+    root.setTop(menus); root.setCenter(view); root.setBottom(footer)
+    val scene = new Scene(root,900,678)
+    scene.getStylesheets.add(css)
+    scene.setOnDragOver(e => if e.getDragboard.hasFiles then e.acceptTransferModes(TransferMode.COPY))
+    scene.setOnDragDropped { e =>
+      val files = e.getDragboard.getFiles
+      e.setDropCompleted(!files.isEmpty)
+      if !files.isEmpty then Platform.runLater(() => load(files.get(0).toPath))
+    }
+    scene.addEventFilter(KeyEvent.KEY_PRESSED, e =>
+      val bit = Buttons.key(e.getCode)
+      if current.isDefined && bit != 0 && !e.isControlDown && !e.isAltDown && !menus.getMenus.asScala.exists(_.isShowing) then
+        keys |= bit
+        e.consume()
+    )
+    scene.addEventFilter(KeyEvent.KEY_RELEASED,e => keys &= ~Buttons.key(e.getCode))
+    stage.focusedProperty.addListener { (_,_,_) =>
+      keys = 0
+      configurePorts()
+      refresh()
+    }
+    stage.fullScreenProperty.addListener { (_,_,full) =>
+      for node <- Seq[Node](menus,footer) do
+        node.setVisible(!full)
+        node.setManaged(!full)
+    }
+    stage.setMinWidth(640); stage.setMinHeight(492)
+    stage.setScene(scene)
+    buildMenus()
+    refresh()
+    stage.show()
+    timer.start()
+    getParameters.getRaw.asScala.headOption.foreach(s => load(Path.of(s)))
+
+  override def stop(): Unit =
+    timer.stop()
+    try save()
+    catch case NonFatal(e) => problem(tr("セーブに失敗したよ","Save failed"),e)
+    finally
+      usb.foreach(_.close())
+      audio.foreach(_.close())

@@ -1,0 +1,354 @@
+package scsnes
+
+/** S-SMP ports, timers and SPC700 interpreter. The bootstrap is a separate
+  * read overlay. All writes, including the ones under it, go to ARAM. */
+final class Spc(private val bootstrap: Array[Int] = Spc.loader):
+  require(bootstrap.length == 64)
+  val ram = new Array[Int](65536)
+  val dsp = new Dsp(ram)
+  val input, output = new Array[Int](4)
+  private val timer, counter, divider = new Array[Int](3)
+  private var a, x, y, p, s, debt, phase, extra = 0
+  var pc = 0xffc0
+  private var control = 128
+  private var halted = false
+  private def has(bit: Int) = (p & bit) != 0
+  private def flag(bit: Int, state: Boolean): Unit = p = if state then p | bit else p & ~bit
+  private def nz(v: Int, mask: Int = 255): Int =
+    val r = v & mask
+    flag(128,r > mask/2)
+    flag(2,r == 0)
+    r
+
+  def run(clocks: Int): Unit =
+    debt += clocks
+    while debt > 0 do
+      val count = if halted then debt else step()
+      debt -= count
+      phase += count
+      if phase >= 32 then
+        phase -= 32
+        dsp.sample()
+      var i = 0
+      while i < 3 do
+        val period = if i == 2 then 16 else 128
+        divider(i) += count
+        if divider(i) >= period then
+          divider(i) -= period
+          if (control & (1 << i)) != 0 then
+            timer(i) = (timer(i)+1) & 255
+            if timer(i) == ram(250+i) then
+              timer(i) = 0
+              counter(i) = (counter(i)+1) & 15
+        i += 1
+
+  private def read(addr: Int): Int =
+    val t = addr & 65535
+    t match
+      case 240 | 241 | 250 | 251 | 252 => 0
+      case 243 => dsp.reg(ram(242) & 127)
+      case 244 | 245 | 246 | 247 => input(t-244)
+      case 253 | 254 | 255 =>
+        val n = counter(t-253)
+        counter(t-253) = 0
+        n
+      case n if n >= 0xffc0 && (control & 128) != 0 => bootstrap(n-0xffc0)
+      case _ => ram(t)
+  private def write(addr: Int,value: Int): Unit =
+    val t = addr & 65535
+    val v = value & 255
+    ram(t) = v
+    t match
+      case 241 =>
+        if (v & 16) != 0 then
+          input(0) = 0; input(1) = 0
+        if (v & 32) != 0 then
+          input(2) = 0; input(3) = 0
+        var i = 0
+        while i < 3 do
+          if ((v & ~control) & (1 << i)) != 0 then
+            counter(i) = 0; timer(i) = 0
+          i += 1
+        control = v
+      case 243 => if ram(242) < 128 then dsp.write(ram(242),v)
+      case 244 | 245 | 246 | 247 => output(t-244) = v
+      case _ => ()
+  private def next(): Int =
+    val v = read(pc)
+    pc = (pc+1) & 65535
+    v
+  private def abs() = next() | (next() << 8)
+  private def word(at: Int) = read(at) | (read(at+1) << 8)
+  private def dp(addr: Int) = ((p & 32) << 3) | (addr & 255)
+  private def pair(addr: Int) = read(dp(addr)) | (read(dp(addr+1)) << 8)
+  private def push(v: Int): Unit =
+    ram(256+s) = v & 255
+    s = (s-1) & 255
+  private def pop(): Int =
+    s = (s+1) & 255
+    ram(256+s)
+  private def call(dest: Int): Unit =
+    push(pc >> 8)
+    push(pc)
+    pc = dest
+  private def branch(take: Boolean): Unit =
+    val rel = next().toByte
+    if take then
+      extra = 2
+      pc = (pc+rel) & 65535
+  private def addr(mode: Int): Int = mode match
+    case 4 => dp(next())
+    case 5 => abs()
+    case 6 => dp(x)
+    case 7 => pair(next()+x)
+    case 20 => dp(next()+x)
+    case 21 => abs()+x
+    case 22 => abs()+y
+    case 23 => pair(next())+y
+  private def alu(kind: Int,l: Int,r: Int): Int = kind match
+    case 0 => nz(l | r)
+    case 1 => nz(l & r)
+    case 2 => nz(l ^ r)
+    case 3 =>
+      flag(1,l >= r)
+      nz(l-r)
+      l
+    case 4 | 5 =>
+      val rhs = if kind == 4 then r else r ^ 255
+      val sum = l + rhs + (p & 1)
+      flag(1,sum > 255)
+      flag(8,((sum ^ l ^ rhs) & 16) != 0)
+      flag(64,((sum ^ l) & (sum ^ rhs) & 128) != 0)
+      nz(sum)
+    case 7 => nz(r)
+  private def shift(kind: Int,l: Int): Int =
+    val carry = p & 1
+    kind match
+      case 0 | 1 => flag(1,l > 127); nz((l << 1) | (kind & carry))
+      case 2 | 3 => flag(1,(l & 1) != 0); nz((l >> 1) | ((kind & carry) << 7))
+      case 4 => nz(l-1)
+      case 5 => nz(l+1)
+
+  private val cycles = Array(
+    2,8,4,5,3,4,3,6,2,6,5,4,5,4,6,8, 2,8,4,5,4,5,5,6,5,5,6,5,2,2,4,6,
+    2,8,4,5,3,4,3,6,2,6,5,4,5,4,5,2, 2,8,4,5,4,5,5,6,5,5,6,5,2,2,3,8,
+    2,8,4,5,3,4,3,6,2,6,4,4,5,4,6,6, 2,8,4,5,4,5,5,6,5,5,4,5,2,2,4,3,
+    2,8,4,5,3,4,3,6,2,6,4,4,5,4,5,5, 2,8,4,5,4,5,5,6,5,5,5,5,2,2,3,6,
+    2,8,4,5,3,4,3,6,2,6,5,4,5,2,4,5, 2,8,4,5,4,5,5,6,5,5,5,5,2,2,12,5,
+    3,8,4,5,3,4,3,6,2,6,4,4,5,2,4,4, 2,8,4,5,4,5,5,6,5,5,5,5,2,2,3,4,
+    3,8,4,5,4,5,4,7,2,5,6,4,5,2,4,9, 2,8,4,5,5,6,6,7,4,5,5,5,2,2,6,3,
+    2,8,4,5,3,4,3,6,2,4,5,3,4,3,4,3, 2,8,4,5,4,5,5,6,3,4,5,4,2,2,4,3)
+
+  def step(): Int =
+    val op = next()
+    val lo = op & 15
+    val mode = op & 31
+    val kind = op >> 5
+    extra = 0
+    if lo >= 4 && lo <= 7 then
+      val at = addr(mode)
+      if kind == 6 then write(at,a) else a = alu(kind,a,read(at))
+    else if lo == 1 then call(word(0xffde - (op >> 4)*2))
+    else if lo == 2 || lo == 3 then
+      val at = dp(next())
+      val mask = 1 << kind
+      val v = read(at)
+      if lo == 3 then branch(((v & mask) != 0) == (mode == 3))
+      else write(at,if mode == 2 then v | mask else v & ~mask)
+    else if mode == 16 then
+      val bit = (op >> 6) match
+        case 0 => 128
+        case 1 => 64
+        case 2 => 1
+        case 3 => 2
+      branch(has(bit) == ((op & 32) != 0))
+    else if kind < 6 && (lo == 8 || lo == 9) then
+      if mode == 8 then a = alu(kind,a,next())
+      else
+        val rhs = if mode == 9 then read(dp(next())) else if mode == 24 then next() else read(dp(y))
+        val at = dp(if mode == 25 then x else next())
+        val v = alu(kind,read(at),rhs)
+        if kind != 3 then write(at,v)
+    else if kind < 6 && (lo == 11 || lo == 12) then
+      if mode == 28 then a = shift(kind,a)
+      else
+        val at = if mode == 12 then abs() else dp(next() + (if mode == 27 then x else 0))
+        write(at,shift(kind,read(at)))
+    else if mode == 10 then
+      val arg = abs()
+      val at = arg & 8191
+      val mask = 1 << (arg >> 13)
+      val value = read(at)
+      val b = (value & mask) != 0
+      kind match
+        case 0 => flag(1,has(1) || b)
+        case 1 => flag(1,has(1) || !b)
+        case 2 => flag(1,has(1) && b)
+        case 3 => flag(1,has(1) && !b)
+        case 4 => flag(1,has(1) != b)
+        case 5 => flag(1,b)
+        case 6 => write(at,if has(1) then value | mask else value & ~mask)
+        case 7 => write(at,value ^ mask)
+    else if mode == 26 && kind != 7 then
+      val at = next()
+      val ya = (y << 8) | a
+      val rhs = if kind == 6 then 0 else pair(at)
+      kind match
+        case 0 | 1 | 6 =>
+          val v = if kind == 6 then ya else nz(rhs + (if kind == 0 then -1 else 1),65535)
+          write(dp(at),v)
+          write(dp(at+1),v >> 8)
+        case 2 => flag(1,ya >= rhs); nz(ya-rhs,65535)
+        case 3 | 4 =>
+          val operand = if kind == 3 then rhs else rhs ^ 65535
+          val result = ya+operand+(if kind == 3 then 0 else 1)
+          flag(1,result > 65535)
+          flag(8,((ya ^ operand ^ result) & 4096) != 0)
+          flag(64,((ya ^ result) & (operand ^ result) & 32768) != 0)
+          a = result & 255; y = nz(result,65535) >> 8
+        case 5 => a = rhs & 255; y = nz(rhs,65535) >> 8
+    else op match
+      case 0x00 => ()
+      case 0x20 => p &= ~32
+      case 0x40 => p |= 32
+      case 0x60 => p &= ~1
+      case 0x80 => p |= 1
+      case 0xa0 => p |= 4
+      case 0xc0 => p &= ~4
+      case 0xe0 => p &= ~72
+      case 0xed => p ^= 1
+      case 0x0d => push(p)
+      case 0x2d => push(a)
+      case 0x4d => push(x)
+      case 0x6d => push(y)
+      case 0x8e => p = pop()
+      case 0xae => a = pop()
+      case 0xce => x = pop()
+      case 0xee => y = pop()
+      case 0x8d => y = nz(next())
+      case 0xcd => x = nz(next())
+      case 0xe8 => a = nz(next())
+      case 0x1d => x = nz(x-1)
+      case 0x3d => x = nz(x+1)
+      case 0xdc => y = nz(y-1)
+      case 0xfc => y = nz(y+1)
+      case 0x5d => x = nz(a)
+      case 0x7d => a = nz(x)
+      case 0xdd => a = nz(y)
+      case 0xfd => y = nz(a)
+      case 0x9d => x = nz(s)
+      case 0xbd => s = x
+      case 0x0e | 0x4e =>
+        val at = abs()
+        val b = read(at)
+        nz(a-b)
+        write(at,if op == 14 then b | a else b & ~a)
+      case 0x0f =>
+        call(word(0xffde))
+        push(p)
+        p = (p | 16) & ~4
+      case 0x1e => alu(3,x,read(abs()))
+      case 0x3e => alu(3,x,read(dp(next())))
+      case 0x5e => alu(3,y,read(abs()))
+      case 0x7e => alu(3,y,read(dp(next())))
+      case 0xad => alu(3,y,next())
+      case 0xc8 => alu(3,x,next())
+      case 0x1f => pc = word(abs()+x)
+      case 0x2f => branch(true)
+      case 0x3f => call(abs())
+      case 0x4f => call(0xff00 | next())
+      case 0x5f => pc = abs()
+      case 0x6f => pc = pop() | (pop() << 8)
+      case 0x7f => p = pop(); pc = pop() | (pop() << 8)
+      case 0x2e | 0xde => branch(a != read(dp(next() + (if op == 0xde then x else 0))))
+      case 0x6e =>
+        val t = dp(next())
+        val v = (read(t)-1) & 255
+        write(t,v)
+        branch(v != 0)
+      case 0xfe => y = (y-1) & 255; branch(y != 0)
+      case 0x8f | 0xfa =>
+        val v = if op == 0xfa then read(dp(next())) else next()
+        write(dp(next()),v)
+      case 0xaf => write(dp(x),a); x = (x+1) & 255
+      case 0xbf => a = nz(read(dp(x))); x = (x+1) & 255
+      case 0xc9 => write(abs(),x)
+      case 0xcb => write(dp(next()),y)
+      case 0xcc => write(abs(),y)
+      case 0xd8 => write(dp(next()),x)
+      case 0xd9 => write(dp(next()+y),x)
+      case 0xdb => write(dp(next()+x),y)
+      case 0xe9 => x = nz(read(abs()))
+      case 0xeb => y = nz(read(dp(next())))
+      case 0xec => y = nz(read(abs()))
+      case 0xf8 => x = nz(read(dp(next())))
+      case 0xf9 => x = nz(read(dp(next()+y)))
+      case 0xfb => y = nz(read(dp(next()+x)))
+      case 0x9f => a = nz((a >> 4) | (a << 4))
+      case 0xcf =>
+        val t = a*y
+        a = t & 255; y = nz(t >> 8)
+      case 0x9e =>
+        val t = (y << 8) | a
+        flag(8,(y & 15) >= (x & 15))
+        flag(64,y >= x)
+        if y < 2*x then
+          a = nz(t/x); y = t%x
+        else
+          val d = t-(x << 9)
+          a = nz(255-d/(256-x)); y = x+d%(256-x)
+      case 0xdf =>
+        if a > 153 || has(1) then
+          a = (a+96) & 255
+          p |= 1
+        if (a & 15) > 9 || has(8) then a += 6
+        a = nz(a)
+      case 0xbe =>
+        if a > 153 || !has(1) then
+          a = (a-96) & 255
+          p &= ~1
+        if (a & 15) > 9 || !has(8) then a -= 6
+        a = nz(a)
+      case 0xef | 0xff => halted = true
+    cycles(op) + extra
+
+object Spc:
+  // Independently assembled SPC700 program implementing the port handshake.
+  // Unlike the console IPL, the command dispatcher precedes the byte loop.
+  // SPC700 code that reads the original firmware can use a supplied image.
+  private val loader: Array[Int] =
+    val code = new Array[Int](64)
+    var pos = 0
+    def emit(bytes: Int*): Unit =
+      bytes.foreach { b =>
+        code(pos) = b
+        pos += 1
+      }
+    def branch(op: Int,target: Int): Unit = emit(op,(target-pos-2) & 255)
+    emit(0xcd,239,0xbd,0xe8,0)         // stack, accumulator
+    val clear = pos
+    emit(0xc6,0x1d)
+    branch(0xd0,clear)
+    emit(0x8f,170,0xf4,0x8f,187,0xf5)
+    val hello = pos
+    emit(0x78,204,0xf4)
+    branch(0xd0,hello)
+    val command = pos
+    emit(0xba,0xf6,0xda,0,0xba,0xf4) // destination address, command
+    emit(0xc4,0xf4,0xdd,0x5d)        // ACK and test transfer mode
+    emit(0xd0,3,0x1f,0,0)            // execute through the direct-page pointer
+    val first = pos
+    emit(0xeb,0xf4)
+    branch(0xd0,first)
+    val poll = pos
+    emit(0x7e,0xf4,0xf0,6)           // matching counter selects the data path
+    branch(0x10,poll)
+    emit(0x7e,0xf4)
+    branch(0x30,command)              // a skipped count starts a new block
+    emit(0xe4,0xf5,0xcb,0xf4,0xd7,0,0xfc)
+    branch(0xd0,poll)
+    emit(0xab,1)
+    branch(0x2f,poll)
+    require(pos == 62)
+    emit(0xc0,0xff)
+    code

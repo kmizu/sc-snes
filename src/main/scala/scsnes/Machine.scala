@@ -1,0 +1,295 @@
+package scsnes
+
+trait Expansion:
+  def readHost(addr: Int, dma: Boolean): Int
+  def writeHost(addr: Int, value: Int): Unit
+  def run(clocks: Int): Unit
+  def irq: Boolean
+
+/** Machine time is measured in master clocks. CPU instructions and DMA may
+  * overrun a boundary; the debt carries over to the next scheduling slice. */
+final class Machine(val cart: Cartridge) extends Bus:
+  val wram = new Array[Byte](131072)
+  val ppu = new Ppu(cart.pal)
+  val apu = new Spc
+  val cpu = new Cpu(this)
+  val expansion: Expansion =
+    if cart.superFx then new SuperFx(cart)
+    else if cart.sa1 then new Sa1(cart)
+    else if cart.dsp1 then new Dsp1(cart)
+    else null
+  val lines = if cart.pal then 312 else 262
+  val clock = if cart.pal then 21281370 else 21477272
+  val frameNanos: Long = 1364L * lines * 1000000000L / clock
+  val pads = new Array[Int](8)
+  val ports = Array.tabulate(2)(new ControllerPort(pads,_))
+  private val io = Array.fill(0x400)(0)
+  private var busValue, waddr, line, elapsed, waitClocks, hdma = 0
+  private var audioClock = 0L
+  private var strobe, nmiFlag, irqFlag, inDma = false
+  private val pattern = Array(Array(0),Array(0,1),Array(0,0),Array(0,0,1,1),
+    Array(0,1,2,3),Array(0,1,0,1),Array(0,0),Array(0,0,1,1))
+  private val transfer = Array.fill(8)(false)
+  private def word(i: Int) = io(i) | (io(i+1) << 8)
+  private def put(i: Int, v: Int): Unit =
+    io(i) = v & 255
+    io(i+1) = (v >> 8) & 255
+  private def vblank = line > ppu.height
+  private def hblank = elapsed < 4 || elapsed >= 1096
+  private def autoBusy = (io(0x200) & 1) != 0 && line >= ppu.height+1 && line < ppu.height+4
+  private def tick(addr: Int): Unit =
+    if !inDma then
+      if (addr & 0x408000) != 0 then
+        if addr < 0x800000 || (io(0x20d) & 1) == 0 then waitClocks += 2
+      else if (addr & 0x6000) != 0x2000 then
+        waitClocks += (if (addr & 0x7e00) == 0x4000 then 6 else if (addr & 0x7e00) == 0x4200 then 0 else 2)
+
+  override def read(addr: Int): Int =
+    tick(addr)
+    val bank = addr >>> 16
+    val lo = addr & 65535
+    val special = if expansion != null && (bank & 0xfe) != 0x7e then expansion.readHost(addr,inDma) else -1
+    busValue =
+      if special >= 0 then special
+      else if bank == 126 || bank == 127 then wram(addr & 131071) & 255
+      else if (bank & 64) == 0 && lo < 0x6000 then
+        if lo < 0x2000 then wram(lo) & 255 else readIO(lo)
+      else
+        val index = cart.ramIndex(bank,lo)
+        if index >= 0 then cart.ram(index) & 255
+        else if lo >= 0x8000 || (bank & 64) != 0 then cart.readRom(addr)
+        else busValue
+    busValue
+
+  override def write(addr: Int, value: Int): Unit =
+    tick(addr)
+    val bank = addr >>> 16
+    val lo = addr & 65535
+    val v = value & 255
+    busValue = v
+    if bank == 126 || bank == 127 then wram(addr & 131071) = v.toByte
+    else if expansion != null && ((bank & 64) != 0 || lo >= 0x6000 || (lo >= 0x2200 && lo < 0x4000)) then
+      expansion.writeHost(addr,v)
+    else if (bank & 64) == 0 && lo < 0x6000 then
+      if lo < 0x2000 then wram(lo) = v.toByte else writeIO(lo,v)
+    else
+      val index = cart.ramIndex(bank,lo)
+      if index >= 0 then cart.ram(index) = v.toByte
+
+  private def latch(): Unit =
+    ports(0).latch()
+    ports(1).latch()
+  private def autoRead(): Unit =
+    latch()
+    var i = 0
+    while i < 2 do
+      var a, b, bit = 0
+      while bit < 16 do
+        val pair = ports(i).read(false,io(0x201))
+        a = (a << 1) | (pair & 1)
+        b = (b << 1) | (pair >> 1)
+        bit += 1
+      put(0x218+2*i,a)
+      put(0x21c+2*i,b)
+      i += 1
+  private def readIO(reg: Int): Int = reg match
+    case 0x2137 if io(0x201) < 128 => busValue
+    case r if r >= 0x2134 && r <= 0x213f => ppu.read(r & 63,elapsed/4,line,busValue)
+    case r if r >= 0x2140 && r <= 0x217f => apu.output(r & 3)
+    case 0x2180 =>
+      val b = wram(waddr) & 255
+      waddr = (waddr+1) & 131071
+      b
+    case 0x4016 | 0x4017 =>
+      val i = reg & 1
+      val b = ports(i).read(strobe,io(0x201))
+      (busValue & 0xc0) | (if i == 1 then 28 else busValue & 60) | b
+    case 0x4210 =>
+      val b = nmiFlag
+      nmiFlag = false
+      (busValue & 0x70) | 2 | (if b then 128 else 0)
+    case 0x4211 =>
+      val b = irqFlag
+      irqFlag = false
+      cpu.irq = false
+      (busValue & 127) | (if b then 128 else 0)
+    case 0x4212 =>
+      (if vblank then 128 else 0) | (if hblank then 64 else 0) | (if autoBusy then 1 else 0) | (busValue & 62)
+    case 0x4213 => io(0x201)
+    case r if r >= 0x4214 && r <= 0x421f || r >= 0x4300 && r < 0x4380 => io(r & 1023)
+    case _ => busValue
+
+  private def writeIO(reg: Int, v: Int): Unit = reg match
+    case r if r >= 0x2100 && r < 0x2134 => ppu.write(r & 63,v)
+    case r if r >= 0x2140 && r <= 0x217f => apu.input(r & 3) = v
+    case 0x2180 =>
+      wram(waddr) = v.toByte
+      waddr = (waddr+1) & 131071
+    case 0x2181 => waddr = (waddr & 0x1ff00) | v
+    case 0x2182 => waddr = (waddr & 0x100ff) | (v << 8)
+    case 0x2183 => waddr = (waddr & 65535) | ((v & 1) << 16)
+    case 0x4016 =>
+      if strobe && (v & 1) == 0 then latch()
+      strobe = (v & 1) != 0
+    case r if r >= 0x4300 && r < 0x4380 => io(r & 1023) = v
+    case r if r >= 0x4200 && r <= 0x420d =>
+      val prev = io(r & 1023)
+      io(r & 1023) = v
+      r match
+        case 0x4200 =>
+          if (v & 128) > (prev & 128) && nmiFlag then cpu.nmi = true
+          if (v & 48) == 0 then
+            irqFlag = false
+            cpu.irq = false
+        case 0x4201 => if (prev & 128) > (v & 128) then ppu.latch(elapsed/4,line)
+        case 0x4203 => put(0x216,io(0x202)*v); put(0x214,v)
+        case 0x4206 =>
+          val dividend = word(0x204)
+          put(0x214,if v == 0 then 65535 else dividend/v)
+          put(0x216,if v == 0 then dividend else dividend%v)
+        case 0x420b => if !inDma then dma(v)
+        case _ => ()
+    case _ => ()
+
+  private def moveByte(c: Int, source: Int, offset: Int): Unit =
+    val port = 0x2100 | ((io(c+1)+offset) & 255)
+    // The DMA A bus cannot access B-bus registers or the DMA controls.
+    // In particular, a bank-wide copy must not advance VRAM via $2139/3A.
+    val lo = source & 65535
+    val blocked = (source & 0x400000) == 0 && (
+      (lo & 0xff00) == 0x2100 || (lo & 0xffe0) == 0x4200 || (lo & 0xff80) == 0x4300)
+    if (io(c) & 128) == 0 then write(port,if blocked then 0 else read(source))
+    else if !blocked then write(source,read(port))
+    waitClocks += 8
+  private def dma(mask: Int): Unit =
+    inDma = true
+    var n = 0
+    while n < 8 do
+      // HDMA wins when a pending transfer on that same channel crosses
+      // the next HBlank during a preceding channel's DMA.
+      val preempt = waitClocks + elapsed >= 1096 && (hdma & (1 << n)) != 0
+      if (mask & (1 << n)) != 0 && !preempt then
+        val c = 0x300 + n*16
+        val seq = pattern(io(c) & 7)
+        val inc = if (io(c) & 8) != 0 then 0 else if (io(c) & 16) == 0 then 1 else -1
+        val bank = io(c+4) << 16
+        var a = word(c+2)
+        val count = ((word(c+5)-1) & 65535)+1
+        var i = 0
+        while i < count do
+          moveByte(c,bank | a,seq(i & (seq.length-1)))
+          a = (a+inc) & 65535
+          i += 1
+        put(c+2,a)
+        put(c+5,0)
+        waitClocks += 8
+      n += 1
+    inDma = false
+
+  private def table(c: Int): Int =
+    val a = word(c+8)
+    put(c+8,a+1)
+    waitClocks += 8
+    read((io(c+4) << 16) | a)
+  private def horizontal(init: Boolean): Unit =
+    if init then hdma = io(0x20c)
+    hdma &= io(0x20c)
+    if hdma == 0 then return
+    inDma = true
+    waitClocks += 18
+    var n = 0
+    while n < 8 do
+      if (hdma & (1 << n)) != 0 then
+        val c = 0x300+n*16
+        val indirect = (io(c) & 64) != 0
+        if init then
+          put(c+8,word(c+2))
+          io(c+10) = 0
+        else
+          if transfer(n) then
+            val reg = if indirect then c+5 else c+8
+            val bank = io(if indirect then c+7 else c+4) << 16
+            val seq = pattern(io(c) & 7)
+            var i = 0
+            while i < seq.length do
+              val a = word(reg)
+              moveByte(c,bank | a,seq(i))
+              put(reg,a+1)
+              i += 1
+          io(c+10) -= 1
+          transfer(n) = (io(c+10) & 128) != 0
+        if (io(c+10) & 127) == 0 then
+          io(c+10) = table(c)
+          if io(c+10) == 0 then hdma &= ~(1 << n)
+          else if indirect then put(c+5,table(c) | (table(c) << 8))
+          transfer(n) = true
+        else waitClocks += 8
+      n += 1
+    inDma = false
+
+  private def runTo(end: Int): Unit =
+    elapsed += waitClocks
+    waitClocks = 0
+    while elapsed < end do
+      if expansion != null then cpu.irq = irqFlag || expansion.irq
+      val clocks = cpu.step()*6 + waitClocks
+      waitClocks = 0
+      elapsed += clocks
+    if expansion != null then expansion.run(end-sliceStart)
+    // Run the APU at 1.024 MHz, independently of PAL/NTSC video timing.
+    audioClock += (end-sliceStart).toLong * 1024000
+    val quota = (audioClock / clock).toInt
+    audioClock %= clock
+    apu.run(quota)
+
+
+  private var sliceStart = 0
+  private def slice(end: Int): Unit =
+    while sliceStart < end do
+      val next = math.min(end,sliceStart+96)
+      runTo(next)
+      sliceStart = next
+
+  def frame(render: Boolean = true): Unit =
+    line = 0
+    nmiFlag = false
+    apu.dsp.samples = 0
+    ppu.beginFrame()
+    horizontal(true)
+    while line < lines do
+      sliceStart = 0
+      elapsed += 40 // WRAM refresh
+      if line == ppu.height+1 then
+        nmiFlag = true
+        if (io(0x200) & 128) != 0 then cpu.nmi = true
+        if (io(0x200) & 1) != 0 then autoRead()
+        ppu.vblank()
+      val mode = io(0x200) & 48
+      val irqAt = if mode == 32 then 0 else (word(0x207) & 511)*4
+      val matchLine = mode == 16 || line == (word(0x209) & 511)
+      val fire = mode != 0 && matchLine && irqAt < 1364
+      def request(): Unit =
+        slice(irqAt)
+        cpu.irq = true
+        irqFlag = true
+      val light = if line <= ppu.height then ports(1).beam(line) else -1
+      def detect(): Unit =
+        slice(light*4)
+        if io(0x201) >= 128 then ppu.latch(light,line)
+      if light >= 0 && light*4 < 1096 && (!fire || light*4 <= irqAt) then detect()
+      if fire && irqAt < 1096 then request()
+      if light >= 0 && light*4 < 1096 && fire && light*4 > irqAt then detect()
+      slice(1096)
+      if line > 0 && !vblank then ppu.draw(line-1,render)
+      if line < ppu.height then horizontal(false)
+      if light*4 >= 1096 && (!fire || light*4 <= irqAt) then detect()
+      if fire && irqAt >= 1096 then request()
+      if light*4 >= 1096 && fire && light*4 > irqAt then detect()
+      slice(1364)
+      elapsed -= 1364
+      line += 1
+
+  io(0x201) = 255
+  put(0x207,511)
+  put(0x209,511)
+  cpu.reset()

@@ -1,0 +1,86 @@
+package scsnes
+
+import javafx.application.{Application,Platform}
+import javafx.stage.{Stage,Window}
+import javafx.scene.control.MenuBar
+import javafx.scene.layout.BorderPane
+import javafx.animation.PauseTransition
+import javafx.util.Duration
+import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
+import scala.jdk.CollectionConverters.*
+
+object UiProbe:
+  @volatile var finished = false
+  @volatile var problem: Throwable = null
+  def main(args: Array[String]): Unit =
+    val node = "sc-snes-tests/ui-"+java.util.UUID.randomUUID()
+    System.setProperty("scsnes.prefs",node)
+    System.setProperty("scsnes.saves","target/test-saves")
+    val prefs = java.util.prefs.Preferences.userRoot().node(node)
+    prefs.putBoolean("autoPause",false)
+    prefs.putBoolean("mute",true)
+    try Application.launch(classOf[ProbePlayer],args*)
+    finally prefs.removeNode()
+    if problem != null then throw problem
+    require(finished,"JavaFX checks did not finish")
+
+final class ProbePlayer extends Player:
+  override def start(stage: Stage): Unit =
+    require(Pads.load().SDL_NumJoysticks() >= -1) // Resolve the actual native symbol before starting JavaFX input.
+    super.start(stage)
+    val root = stage.getScene.getRoot.asInstanceOf[BorderPane]
+    val bar = root.getTop.asInstanceOf[MenuBar]
+    def click(menu: Int,item: Int): Unit = bar.getMenus.get(menu).getItems.get(item).fire()
+    def later(ms: Int)(action: => Unit): Unit =
+      val delay = new PauseTransition(Duration.millis(ms))
+      delay.setOnFinished(_ => Platform.runLater(() =>
+        try action
+        catch
+          case t: Throwable =>
+            UiProbe.problem = t
+            Platform.exit()
+      ))
+      delay.play()
+    def capture(window: Window,name: String): Unit =
+      val img = window.getScene.snapshot(null)
+      val out = new BufferedImage(img.getWidth.toInt,img.getHeight.toInt,BufferedImage.TYPE_INT_RGB)
+      for y <- 0 until out.getHeight; x <- 0 until out.getWidth do out.setRGB(x,y,img.getPixelReader.getArgb(x,y))
+      ImageIO.write(out,"png",new java.io.File(s"target/$name.png"))
+    stage.requestFocus()
+    later(500) {
+      require(stage.getTitle.contains("sc-snes"))
+      click(4,0)
+      require(bar.getMenus.get(0).getText == "ファイル")
+    }
+    later(2450) {
+      if getParameters.getRaw.size > 0 then require(stage.getTitle.contains(".sfc"))
+      capture(stage,"player")
+      click(4,1)
+      click(1,0)
+    }
+    later(2900) {
+      require(bar.getMenus.get(1).getItems.get(0).getText == "Resume")
+      capture(stage,"pause")
+      click(0,2)
+    }
+    later(3300) {
+      require(stage.getTitle == "sc-snes" && bar.getMenus.get(0).getText == "File")
+      capture(stage,"english")
+      click(4,0)
+    }
+    later(3650) {
+      capture(stage,"japanese")
+      click(3,0)
+    }
+    later(4100) {
+      val dialog = Window.getWindows.asScala.collectFirst { case w: Stage if w != stage && w.getTitle == "コントローラとキー" => w }
+      require(dialog.isDefined,"Missing controller dialog")
+      dialog.foreach { w =>
+        capture(w,"controls")
+        w.hide()
+      }
+      UiProbe.finished = true
+      println("JavaFX menus, pause, unload and controller dialog OK")
+      Platform.exit()
+    }

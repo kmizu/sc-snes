@@ -1,0 +1,126 @@
+[CmdletBinding()]
+param(
+    [switch]$Package,
+    [switch]$Run,
+    [switch]$RomTests,
+    [switch]$ChipTests,
+    [switch]$HardwareTests,
+    [string]$Rom
+)
+$ErrorActionPreference = 'Stop'
+$originalJavaHome = $env:JAVA_HOME
+Push-Location $PSScriptRoot
+try {
+    $jdk = $env:JAVA_HOME
+    if (!$jdk -or !(Test-Path -LiteralPath "$jdk/bin/jpackage.exe")) {
+        $settings = & java.exe -XshowSettings:properties -version 2>&1 | Out-String
+        $jdk = [regex]::Match($settings,'java.home = ([^\r\n]+)').Groups[1].Value.Trim()
+    }
+    if (!(Test-Path -LiteralPath "$jdk/bin/jpackage.exe")) { throw "Set JAVA_HOME to a Windows x64 JDK 25." }
+    $env:JAVA_HOME = $jdk
+    $java = Join-Path $jdk 'bin/java.exe'
+    $launcher = Join-Path $PSScriptRoot 'target/launcher.jar'
+    New-Item -ItemType Directory -Path target -Force | Out-Null
+    if (!(Test-Path $launcher)) {
+        Invoke-WebRequest 'https://repo.maven.apache.org/maven2/org/scala-sbt/sbt-launch/1.11.7/sbt-launch-1.11.7.jar' -OutFile $launcher
+    }
+    if ((Get-FileHash $launcher).Hash -ne 'F92A2095AC75008764FE3B2B793FFE624C4FBEF5BFD9B0022E4BC2DAF668C651') { throw "sbt launcher SHA-256 mismatch" }
+    if ((Get-FileHash native/SDL2.dll).Hash -ne 'B37740A72A7A9706216DF9F0134894BB7A850B356FD149398C67D874CBCFACB4') { throw "SDL2 SHA-256 mismatch" }
+    $tasks = @('test','stage')
+    if ($RomTests) {
+        $romdir = 'target/rom-tests'
+        New-Item -ItemType Directory -Path $romdir -Force | Out-Null
+        $tests = @{
+            'tests.zip' = @('https://github.com/gilyon/snes-tests/releases/download/v1.4/snes-tests.zip','C3A39E15A9F3789FE143E54DFA035C988204576EAFACF97DF8FF3546A917C5E9')
+            'gothicvania.sfc' = @('https://github.com/donth77/snes-homebrew/releases/download/v1.0.0/gothicvania.sfc','11D32045C69839309490676FE2DD46E3385806F79C8DAD279C2D1F4FFA6027DF')
+            'srs.zip' = @('https://github.com/undisbeliever/space-rescue-squad/releases/download/game-jam-v1.1/Space.Rescue.Squad.Demo.v1.1.zip','5BCC8EC49E0686D04FAB5576ED5485F4204AB4DBF2CC0367B892F528DFE1F436')
+        }
+        foreach ($name in $tests.Keys) {
+            $dest = Join-Path $romdir $name
+            if (!(Test-Path $dest)) { Invoke-WebRequest $tests[$name][0] -OutFile $dest }
+            if ((Get-FileHash $dest).Hash -ne $tests[$name][1]) { throw "$name SHA-256 mismatch" }
+        }
+        Expand-Archive "$romdir/tests.zip" -DestinationPath $romdir -Force
+        $tasks += 'Test / runMain scsnes.RomChecks'
+    }
+    if ($ChipTests -or $HardwareTests) {
+        $romdir = Join-Path $PSScriptRoot 'target/rom-tests'
+        New-Item -ItemType Directory -Path "$romdir/gsu" -Force | Out-Null
+        function Get-CheckedRomFile([string]$Url,[string]$Dest,[string]$Hash) {
+            if (!(Test-Path -LiteralPath $Dest)) {
+                Invoke-WebRequest -Uri $Url -OutFile $Dest -MaximumRetryCount 2
+            }
+            if ((Get-FileHash -LiteralPath $Dest).Hash -ne $Hash) { throw "SHA-256 mismatch: $Dest" }
+        }
+    }
+    if ($HardwareTests) {
+        $path = Join-Path $romdir 'hardware'
+        New-Item -ItemType Directory -Path $path -Force | Out-Null
+        $base = 'https://raw.githubusercontent.com/bbbradsmith/SNES_stuff/3143bc8cf2b56dc28c6ffad7fe42fbc0eccb8f85'
+        foreach ($line in Get-Content project/hardware.sha256) {
+            $hash,$relative = $line -split '  ',2
+            Get-CheckedRomFile "$base/$relative" "$path/$(Split-Path -Leaf $relative)" $hash
+        }
+        $tasks += 'Test / runMain scsnes.HardwareChecks'
+        $tasks += 'Test / runMain scsnes.UiProbe target/rom-tests/hardware/ctrltest_simple.sfc'
+    }
+    if ($ChipTests) {
+        $base = 'https://raw.githubusercontent.com/PeterLemon/SNES/350b394e86ec5d62f600b5cbf64cdce3721bb6ef'
+        foreach ($line in Get-Content project/gsu.sha256) {
+            $hash,$relative = $line -split '  ',2
+            Get-CheckedRomFile "$base/$relative" "$romdir/gsu/$(Split-Path -Leaf $relative)" $hash
+        }
+        Get-CheckedRomFile 'https://github.com/VitorVilela7/SnesSpeedTest/releases/download/v5.1/speed_test_v51.sfc' "$romdir/speed.sfc" '21C24E4B0EC2CB32EEBA25C5311AA39BD3228FC1327D2719C0B88671884C2541'
+        Get-CheckedRomFile 'https://github.com/k0b3n4irb/opensnes/releases/download/v0.56.0/opensnes-examples_v0.56.0.zip' "$romdir/opensnes.zip" '55E80F99564387312703BFA400311BCFCB46BF533A4F00E7AAE54C16D2DED5B0'
+        $examples = [IO.Compression.ZipFile]::OpenRead("$romdir/opensnes.zip")
+        try {
+            foreach ($file in 'superfx_3d.sfc','superfx_game_skeleton.sfc','sa1_starfield.sfc','dsp1_ground.sfc') {
+                $entry = $examples.GetEntry("opensnes-examples_v0.56.0/examples/bin/$file")
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, "$romdir/$file", $true)
+            }
+        } finally { $examples.Dispose() }
+        $tasks += 'Test / runMain scsnes.ChipChecks'
+    }
+    if ($Package) { $tasks += 'Test / runMain scsnes.ExportIcons' }
+    & $java --enable-native-access=ALL-UNNAMED -jar $launcher @tasks
+    if ($LASTEXITCODE -ne 0) { throw 'sbt failed' }
+    if ($Package) {
+        $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+        if (!(Test-Path -LiteralPath $csc)) { throw 'Windows .NET Framework 4.x compiler not found.' }
+        New-Item -ItemType Directory -Path dist,target/image -Force | Out-Null
+        $out = Join-Path $PSScriptRoot 'target/image'
+        $app = Join-Path $out 'sc-snes'
+        if (Test-Path -LiteralPath $app) {
+            if ((Resolve-Path -LiteralPath $app).Path -ne "$PSScriptRoot\target\image\sc-snes" -or
+                (Get-Item -LiteralPath target).LinkType -or
+                (Get-Item -LiteralPath $app).LinkType -or (Get-Item -LiteralPath $out).LinkType -or
+                !(Test-Path -LiteralPath "$app/app/sc-snes.cfg")) { throw "Unexpected package directory: $app" }
+            Remove-Item -LiteralPath $app -Recurse -Force
+        }
+        & "$jdk/bin/jpackage.exe" --type app-image --name sc-snes --app-version 1.0.0 `
+            --input target/app --icon assets/sc-snes.ico --main-jar sc-snes.jar --main-class scsnes.Main --dest $out `
+            --java-options '--enable-native-access=ALL-UNNAMED' --java-options '-Dfile.encoding=UTF-8' `
+            --add-modules 'java.base,java.desktop,java.prefs,java.logging,java.management,java.scripting,java.xml,jdk.charsets,jdk.unsupported,jdk.localedata'
+        if ($LASTEXITCODE -ne 0) { throw 'jpackage failed' }
+        Copy-Item README.md,THIRD-PARTY.md -Destination $app
+        $payload = Join-Path $PSScriptRoot 'target/image.zip'
+        if (Test-Path -LiteralPath $payload) { Remove-Item -LiteralPath $payload }
+        [IO.Compression.ZipFile]::CreateFromDirectory($app, $payload)
+        & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 `
+            /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll `
+            /reference:System.Windows.Forms.dll /win32icon:assets\sc-snes.ico `
+            "/resource:target\image.zip,sc-snes.zip" /out:target\sc-snes.exe packaging\Standalone.cs
+        if ($LASTEXITCODE -ne 0) { throw 'Standalone launcher build failed' }
+        Copy-Item -LiteralPath target/sc-snes.exe -Destination dist/sc-snes.exe -Force
+        Get-FileHash dist/sc-snes.exe | Format-List Path,Hash
+    }
+    if ($Run) {
+        $argsForApp = @()
+        if ($Rom) { $argsForApp += $Rom }
+        & $java --enable-native-access=ALL-UNNAMED -cp 'target/app/*' scsnes.Main @argsForApp
+        if ($LASTEXITCODE -ne 0) { throw 'sc-snes failed' }
+    }
+} finally {
+    $env:JAVA_HOME = $originalJavaHome
+    Pop-Location
+}

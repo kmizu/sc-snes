@@ -1,0 +1,103 @@
+# sc-snes
+
+Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスーパーファミコンエミュレータ。画面は JavaFX、音声出力は Java Sound、USB コントローラ入力は SDL2 と JNA を使う。エミュレーション用の外部 DLL、BIOS、別途インストールする Java は不要。ゲーム ROM は同梱していない。
+
+## 起動
+
+1. Windows 10 / 11 x64 で `sc-snes.exe` だけを好きなフォルダに置いてダブルクリックする。インストール、手動での展開、Java の事前準備は不要。
+2. 「ROMを開く」かドラッグ＆ドロップで `.sfc`、`.smc`、`.fig`、`.zip` を指定する。ZIP 内は最初に見つかった対応ファイルを使う。コマンドラインからは `sc-snes.exe "C:\Games\game.sfc"` でも起動できる。
+3. 初回は OS の言語が日本語なら日本語、それ以外は英語。「言語 / Language」からいつでも変更できる。
+
+起動中は同梱ランタイムなどを `%TEMP%\sc-snes-<ランダムなID>` に一時展開する（約 130 MB）。通常終了時にこの一時フォルダを削除する。EXE の隣にファイルを作る必要はない。セーブデータと設定は別に保持される。
+
+すぐに試せる公開作品に [Space Rescue Squad](https://github.com/undisbeliever/space-rescue-squad/releases/tag/game-jam-v1.1) と [GothicVania](https://github.com/donth77/snes-homebrew/releases/tag/v1.0.0) がある。
+
+## 入力
+
+| SNES | キーボード（1P） | 標準パッド |
+| --- | --- | --- |
+| 十字キー | 矢印キー | 十字キーまたは左スティック |
+| B / A | Z / X | 下 / 右 |
+| Y / X | A / S | 左 / 上 |
+| L / R | Q / W | 左右の肩ボタン |
+| Start / Select | Enter / Shift | Start / Back |
+
+標準は USB パッド 2 台。「入力」→「ポート 2」でマルチタップを選ぶと 2〜5P、ポート 1 にも接続すると 1P と 6〜8P を割り当てる。認識順に番号を付ける。1P はキーボードと併用できる。起動後の抜き差しにも対応する。「入力」→「コントローラとキー」で、押しているボタンが緑に変わる。表のセルを選んでパッドのボタンを押すと再割り当てできる。割り当てはデバイス名ごとに保存される。同名機種の設定は共通。汎用 USB パッドで初期配置が合わないときもここで調整できる。
+
+「入力」でマウス、スーパースコープ、Justifier も選べる。ゲーム画面内のマウス操作を選んだ機器に送る。光線銃はポート 2 で使う。左ボタンで発射、右ボタンがカーソルまたはスタート、中ボタンがスコープのポーズ。連射は「入力」で切り替える。マウスの加速や光線銃の座標は近似で、Justifier の照準は 1 丁のみ。ポインターを使う間は F11 で全画面に切り替える。
+
+| 操作 | キー |
+| --- | --- |
+| ROMを開く | Ctrl+O |
+| コントローラとキー | Ctrl+I |
+| 一時停止・再開 | Space |
+| リセット | Ctrl+R |
+| ミュート | Ctrl+M |
+| 全画面 | F11 または画面をダブルクリック。Esc で戻る |
+| 終了 | Ctrl+Q |
+
+ウィンドウからフォーカスが外れると初期設定では一時停止する。「ゲーム」メニューから変更できる。「表示」では 4:3 と正方形ピクセルを切り替えられる。
+
+ゲーム内セーブは SRAM の変更があったときに約 5 秒ごと、ROM の切り替え・終了時に保存する。保存先は `%USERPROFILE%\.sc-snes\saves\<ROMのSHA-256>.srm`。ヘッダの有無やファイル名が違っても、ROM 本体の内容が同じならセーブを共有する。ステートセーブ機能はない。
+
+## 実装と互換性
+
+- `Cpu.scala` は 65C816 の命令、割り込み、ネイティブモードとエミュレーションモードを処理する。`Machine.scala` はバス、WRAM、DMA / HDMA、算術レジスタ、入力、走査線、NTSC / PAL の時間管理を担当する。
+- `Cartridge.scala` は LoROM / HiROM / ExHiROM をヘッダから推定する。最大 8 MiB、8 KiB 単位の連続したダンプと 512 バイトのコピーヘッダに対応。分割・インターリーブされたダンプや特殊なマッパーには未対応。ExHiROM は実ゲーム未検証。
+- `Ppu.scala` は背景モード 0〜7、スプライト、ウィンドウ、色演算、高解像度表示を走査線ごとに描画する。走査線途中のレジスタ変更、スプライト表示限界、インターレース、一部のオフセットや合成処理は近似。
+- `Spc.scala` と `Dsp.scala` は SPC700、タイマ、8 音の BRR、ADSR / GAIN、ノイズ、エコーを処理する。自作の 64 バイトの IPL 互換プログラムを SPC700 で実行し、音声補間には線形補間を使用。起動 ROM の内容を直接読むプログラム、厳密なチップ間同期や DSP タイミングに依存するソフトでは動作や音が異なる場合がある。
+- `SuperFx.scala` は GSU の命令、分岐遅延、キャッシュ、割り込み、2 / 4 / 8 bpp の描画を実装。メモリやキャッシュの待ち時間は近似。
+- `Sa1.scala` はメイン CPU と別に 65C816 を動かす。共有メモリ、割り込み、タイマ、算術演算、ビット読み出し、DMA、キャラクタ変換を実装。バス競合と転送時間の精度には制限がある。
+- `Dsp1.scala` は DSP-1 の乗算・三角関数・座標変換・投影などをコマンド単位で実装。固定小数点の演算やテーブルを数式で近似しており、描画位置に差が出る場合がある。
+- 上記 3 チップは試験対応。特殊チップ搭載の市販ソフトは未検証。CX4、S-DD1、SPC7110、DSP-2〜4 は未対応。未対応と判定したカートリッジは起動前に警告する。
+
+## ビルドと検証
+
+Windows x64、JDK 25、PowerShell 7 を使用。初回は Maven Central から sbt と依存ライブラリを取得する。JDK は JAVA_HOME、次に PATH 上の java.exe から検出する。
+
+```powershell
+./build.ps1                         # 単体テストと target/app の作成
+./build.ps1 -Run                    # 実行
+./build.ps1 -Run -Rom "C:\Games\game.sfc"
+./build.ps1 -RomTests               # 公開 ROM を取得し SHA-256 検証後に回帰テスト
+./build.ps1 -ChipTests              # Super FX / SA-1 / DSP-1 の公開テストとデモ
+./build.ps1 -HardwareTests          # SNES_stuff 15 本と JavaFX の操作
+./ci.ps1                            # Windows 用の CI 一式
+./build.ps1 -Package                # 単独で起動できる dist/sc-snes.exe
+./packaging/Test-Standalone.ps1      # Java のない PATH で起動と終了を確認
+./packaging/Test-Standalone.ps1 -Rom "C:\Games\game.sfc"
+```
+
+配布するのは **`dist/sc-snes.exe` の 1 ファイルのみ**。JDK 25 の `jpackage --type app-image` で作ったアプリとランタイムを、Windows 標準の .NET Framework 4.x のコンパイラで小さな起動プログラム（`packaging/Standalone.cs`）に埋め込む。WiX は不要。エミュレータ本体は Scala 3 で実装している。
+
+- `assets/` にアプリの ICO と Web 用の favicon.ico、favicon.png、Apple Touch Icon、192・512 px の PNG を収録。`Brand.scala` の共通ピクセル図案から `sbt "Test / runMain scsnes.ExportIcons"` で再生成できる。
+
+sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設定は Scala 3.8.4、OpenJFX 25.0.2。ライブラリと技術資料は [THIRD-PARTY.md](THIRD-PARTY.md) を参照。
+
+| 確認対象 | この環境での結果 |
+| --- | --- |
+| [gilyon/snes-tests v1.4](https://github.com/gilyon/snes-tests/releases/tag/v1.4) | 65C816 full 1,610 件、basic 1,107 件、SPC700 1,368 件が各 ROM の最終番号で Success。basic は full と重複。クロック精度の試験は含まない |
+| GothicVania v1.0.0 | タイトルから Start でプレイ画面に進み、PCM 出力あり |
+| Space Rescue Squad Game Jam Demo v1.1 | ZIP から直接起動し、ステージで移動・ジャンプ入力。PCM 出力あり |
+| [SNES_stuff](https://github.com/bbbradsmith/SNES_stuff) | ctrltest_simple の B / A 入力表示、dizworld の Mode 7、twoship の表示、noise31 の PCM を確認 |
+| USB 入力 | SDL 仮想パッド 2 台で軸・ハット・ボタン・割り当て変更・切断を検証。Logicool Cordless RumblePad 2 の実機で SNES の全 12 入力を検出。複数同時押しを含む JOY1 の読出しを確認 |
+| [PeterLemon/SNES](https://github.com/PeterLemon/SNES/tree/master/CHIP/GSU) | 31 本で PASS 表示を検出、9 本でピクセル・直線・多角形を検査 |
+| [SnesSpeedTest v5.1](https://github.com/VitorVilela7/SnesSpeedTest/releases/tag/v5.1) | SA-1 が動作しベンチマーク結果を表示。実機値との一致は保証しない |
+| [OpenSNES v0.56.0](https://github.com/k0b3n4irb/opensnes/releases/tag/v0.56.0) | Super FX 2 本、SA-1 1 本、DSP-1 1 本で描画と画面変化を検査 |
+| ロマンシング サ・ガ3（手元の日本語 ROM） | ユリアンで開始、シノンの森での戦闘・移動・メニュー操作、ゲーム内セーブと再起動後のロードを確認。[公開セーブ](https://fantasyanime.com/saga/rs3saves.htm)を別に使用したハリードのテストでは、アビスでビューネイ本体を撃破してマップへ復帰。シノンからアビスまでの連続プレイは未確認。ROM とセーブは配布・自動ダウンロードの対象外 |
+
+GitHub Actions は push、pull request、手動起動で Windows x64 と JDK 25 を使って `ci.ps1` を実行する。すべての公開 ROM は SHA-256 を検査する。市販 ROM は不要。`-HardwareTests` はマウス両ポート、シリアル入力と自動読み取り、色演算や高解像度などの描画、IPL 転送、ノイズ音声を検査する。乗除算の全組合せのうち最初の 200 フレームだけを実行する。JavaFX のメニュー表示、言語変更、一時停止、コントローラ設定を確認し、配布版は Java が PATH にない状態で起動・終了させる。
+
+`-RomTests` は最初の 3 行を自動検査する。ゲームの画面 CRC はこの実装で目視したフレームの回帰検出用。実機との差やエンディングまでの動作は判定しない。個別 ROM は `sbt "Test / runMain scsnes.Probe 90 game.sfc"` で最終画面を target に書き出せる。
+
+## セーブの互換性
+
+他の言語版で保存した名前は、ゲーム内の文字コードが違うと同じバイト列でも別の文字に見える。エミュレータはプレイヤーの命名を維持するため、自動では書き換えない。`src/test/scala/scsnes/RestoreHarid.scala` は検証に用いた公開セーブで「くバ投」と表示されるハリードの名前を、日本語 ROM に格納された既定名に戻す専用ツール。対応する ROM、名前のバイト列、各対象スロットのチェックサムを検査し、新規ファイルだけに書き出す。
+
+```powershell
+sbt "Test / runMain scsnes.RestoreHarid Romancing-Sa-Ga3.sfc imported.srm restored.srm"
+```
+
+## English quick start
+
+Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. Press Enter to start, Shift for Select, arrows to move, Z/X for B/A, A/S for Y/X, and Q/W for L/R. Space pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1 and DSP-1 support is experimental. Other expansion chips are unsupported. Timing, graphics and sound are approximate. No games are included.

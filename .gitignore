@@ -1,0 +1,13 @@
+target/
+dist/
+videos/
+.bsp/
+.metals/
+.idea/
+.vscode/
+*.log
+*.sfc
+*.smc
+*.fig
+*.srm
+*.state

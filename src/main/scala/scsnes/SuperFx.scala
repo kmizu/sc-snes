@@ -1,0 +1,306 @@
+package scsnes
+
+/** Super FX (GSU) cartridge. R15 addresses the byte being prefetched, so
+  * a taken jump still executes the instruction in the one-byte pipeline.
+  * Cache and memory costs approximate the two GSU clock settings. */
+final class SuperFx(cart: Cartridge) extends Expansion:
+  private val r = new Array[Int](16)
+  private val cache = new Array[Int](512)
+  private val valid = new Array[Boolean](32)
+  private val ram = cart.ram
+  private val mask = ram.length-1
+  private val vectors = Array(0,1,0,1,4,1,0,1,0,1,8,1,0,1,12,1)
+  private var sfr, pbr, rombr, rambr, cfgr, screen, mode, speed, cbr = 0
+  private var src, dst, color, options, last, budget = 0
+  private var pipe = 1
+  private var jumped = false
+  private def flag(f: Int,b: Boolean): Unit = sfr = if b then sfr | f else sfr & ~f
+  private def has(f: Int) = (sfr & f) != 0
+  def irq: Boolean = has(32768)
+  private def invalidate(): Unit = java.util.Arrays.fill(valid,false)
+  private def stop(): Unit =
+    sfr &= ~32
+    pipe = 1
+    src = 0; dst = 0
+  private def ramRead(offset: Int) = ram(offset & mask) & 255
+  private def ramWrite(offset: Int,v: Int): Unit = ram(offset & mask) = v.toByte
+  private def memory(bank: Int,a: Int): Int =
+    if bank < 64 then cart.linearRom((bank << 15) | (a & 32767))
+    else if bank < 96 then cart.linearRom(((bank & 31) << 16) | a)
+    else ramRead((bank << 16) | a)
+
+  def readHost(addr: Int,dma: Boolean): Int =
+    val b = (addr >> 16) & 127
+    val a = addr & 65535
+    if b < 64 && a >= 0x3000 && a < 0x3500 then
+      if a >= 0x3100 && a < 0x3300 then cache((a-0x3100+cbr) & 511)
+      else
+        val offset = a & 63
+        if offset < 32 then (r(offset/2) >> (8*(offset & 1))) & 255
+        else (a & 15) match
+          case 0 => sfr & 255
+          case 1 =>
+            val hi = sfr >> 8
+            sfr &= 32767
+            hi
+          case 4 => pbr
+          case 6 => rombr
+          case 11 => 4
+          case 12 => rambr
+          case 14 => cbr & 255
+          case 15 => cbr >> 8
+          case _ => 0
+    else if b < 64 && a >= 0x6000 && a < 0x8000 then ramRead(a & 8191)
+    else if b >= 96 then ramRead(addr)
+    else if b >= 64 || a >= 0x8000 then
+      if has(32) && (mode & 16) != 0 then vectors(a & 15) else memory(b,a)
+    else -1
+
+  def writeHost(addr: Int,v: Int): Unit =
+    val bank = (addr >> 16) & 127
+    val a = addr & 65535
+    if bank >= 96 then ramWrite(addr,v)
+    else if bank < 64 && a >= 0x6000 && a < 0x8000 then ramWrite(a & 8191,v)
+    else if bank < 64 && a >= 0x3000 && a < 0x3500 then
+      if a >= 0x3100 && a < 0x3300 then
+        val i = (a-0x3100+cbr) & 511
+        cache(i) = v
+        if (i & 15) == 15 then valid(i >> 4) = true
+      else if (a & 63) < 32 then
+        val n = (a & 31)/2
+        val shift = (a & 1)*8
+        r(n) = (r(n) & ~(255 << shift)) | (v << shift)
+        if (a & 31) == 31 then sfr |= 32
+      else (a & 15) match
+        case 0 =>
+          if has(32) && (v & 32) == 0 then
+            stop()
+            cbr = 0
+            invalidate()
+          sfr = (sfr & 0xff00) | (v & 62)
+        case 1 => sfr = (sfr & 255) | ((v & 0x93) << 8)
+        case 4 => pbr = v & 127; invalidate()
+        case 6 => rombr = v & 127
+        case 7 => cfgr = v
+        case 8 => screen = v << 10
+        case 9 => speed = v & 1
+        case 10 => mode = v
+        case 12 => rambr = v & 1
+        case _ => ()
+
+  private def fetch(): Int =
+    val pc = r(15)
+    val offset = (pc-cbr) & 65535
+    if offset >= 512 then
+      budget -= 6
+      memory(pbr,pc)
+    else
+      val line = offset >> 4
+      if !valid(line) then
+        var i = 0
+        while i < 16 do
+          cache(line*16+i) = memory(pbr,(pc & 0xfff0)+i)
+          i += 1
+        budget -= 96
+        valid(line) = true
+      budget -= 2-speed
+      cache(offset)
+  private def immediate(): Int =
+    val b = pipe
+    r(15) = (r(15)+1) & 65535
+    pipe = fetch()
+    b
+  private def put(n: Int,v: Int): Unit =
+    r(n) = v & 65535
+    if n == 15 then jumped = true
+  private def nz(v: Int,sign: Int = 32768): Int =
+    flag(2,(v & 65535) == 0)
+    flag(8,(v & sign) != 0)
+    v & 65535
+  private def load(a: Int,single: Boolean): Int =
+    last = a
+    val address = (rambr << 16) | a
+    budget -= (if single then 5 else 6)
+    ramRead(address) | (if single then 0 else ramRead(address ^ 1) << 8)
+  private def store(a: Int,v: Int,single: Boolean): Unit =
+    last = a
+    val address = (rambr << 16) | a
+    ramWrite(address,v)
+    if !single then ramWrite(address ^ 1,v >> 8)
+    budget -= 4
+  private def setColor(v: Int): Unit =
+    val high = if (options & 8) != 0 then color & 240 else v & 240
+    color = high | ((if (options & 4) != 0 then v >> 4 else v) & 15)
+  private def plot(read: Boolean): Unit =
+    val x = r(1) & 255
+    val y = r(2) & 255
+    val bpp = (mode & 3) match
+      case 0 => 2
+      case 1 | 2 => 4
+      case 3 => 8
+    val height = if (options & 16) != 0 then 3 else ((mode >> 2) & 1) | ((mode >> 4) & 2)
+    val tile = if height == 3 then
+      ((y & 128) << 2) | ((x & 128) << 1) | ((y & 120) << 1) | ((x >> 3) & 15)
+    else (x >> 3)*(16+height*4) + (y >> 3)
+    val base = screen + tile*bpp*8 + (y & 7)*2
+    val bit = 128 >> (x & 7)
+    val c = if bpp < 8 && (options & 2) != 0 && ((x ^ y) & 1) != 0 then color >> 4 else color
+    val opaque = (options & 1) != 0 || (color & (if bpp < 8 || (options & 8) != 0 then 15 else 255)) != 0
+    var result, plane = 0
+    while plane < bpp && (read || opaque) do
+      val a = base + (plane >> 1)*16 + (plane & 1)
+      val data = ramRead(a)
+      if read then
+        if (data & bit) != 0 then result |= 1 << plane
+      else ramWrite(a,if (c & (1 << plane)) != 0 then data | bit else data & ~bit)
+      plane += 1
+    if read then put(dst,nz(result)) else r(1) = (r(1)+1) & 65535
+    budget -= bpp
+
+  def run(clocks: Int): Unit =
+    if !has(32) then return
+    budget += clocks
+    while budget > 0 && has(32) do
+      val offset = (r(15)-cbr) & 65535
+      if (mode & (if pbr < 96 then 16 else 8)) == 0 && (offset >= 512 || !valid(offset >> 4)) then
+        budget = 0
+        return
+      val op = pipe
+      pipe = fetch()
+      jumped = false
+      execute(op)
+      if !jumped then r(15) = (r(15)+1) & 65535
+    if !has(32) then budget = 0
+
+  private def execute(op: Int): Unit =
+    val n = op & 15
+    val alt = (sfr >> 8) & 3
+    val one = (alt & 1) != 0
+    val two = (alt & 2) != 0
+    val l = r(src)
+    val rhs = if two then n else r(n)
+    val carry = (sfr >> 2) & 1
+    op match
+      case 0 =>
+        stop()
+        if (cfgr & 128) == 0 then sfr |= 32768
+      case 1 => ()
+      case 2 =>
+        val base = r(15) & 0xfff0
+        if base != cbr then
+          cbr = base
+          invalidate()
+      case 3 =>
+        flag(4,(l & 1) != 0)
+        put(dst,nz(l >> 1))
+      case 4 =>
+        flag(4,(l & 32768) != 0)
+        put(dst,nz((l << 1) | carry))
+      case b if b < 16 =>
+        val displacement = immediate().toByte.toInt
+        val take = b match
+          case 5 => true
+          case 6 | 7 => (has(8) == has(16)) == (b == 6)
+          case 8 | 9 => has(2) == (b == 9)
+          case 10 | 11 => has(8) == (b == 11)
+          case 12 | 13 => has(4) == (b == 13)
+          case _ => has(16) == (b == 15)
+        if take then put(15,r(15)+displacement)
+        return
+      case b if b < 32 =>
+        if !has(4096) then
+          dst = n
+          return
+        put(n,l)
+      case b if b < 48 =>
+        src = n; dst = n; sfr |= 4096
+        return
+      case b if b < 60 => store(r(n),l,one)
+      case 60 =>
+        r(12) = nz(r(12)-1)
+        if r(12) != 0 then put(15,r(13))
+      case b if b < 64 =>
+        sfr = (sfr & ~4096) | ((b & 3) << 8)
+        return
+      case b if b < 76 => put(dst,load(r(n),one))
+      case 76 => plot(one)
+      case 77 => put(dst,nz((l << 8) | (l >> 8)))
+      case 78 => if one then options = l & 31 else setColor(l)
+      case 79 => put(dst,nz(~l))
+      case b if b < 96 =>
+        val value = l+rhs+(if one then carry else 0)
+        flag(4,value > 65535)
+        flag(16,((value ^ l) & (value ^ rhs) & 32768) != 0)
+        put(dst,nz(value))
+      case b if b < 112 =>
+        val v = if alt == 3 then r(n) else rhs
+        val value = l-v-(if alt == 1 then 1-carry else 0)
+        flag(4,value >= 0)
+        flag(16,((l ^ value) & (l ^ v) & 32768) != 0)
+        val result = nz(value)
+        if alt != 3 then put(dst,result)
+      case 112 =>
+        val merged = (r(7) & 0xff00) | (r(8) >> 8)
+        put(dst,merged)
+        flag(8,(merged & 0x8080) != 0)
+        flag(16,(merged & 0xc0c0) != 0)
+        flag(4,(merged & 0xe0e0) != 0)
+        flag(2,(merged & 0xf0f0) != 0)
+      case b if b < 128 => put(dst,nz(l & (if one then ~rhs else rhs)))
+      case b if b < 144 =>
+        put(dst,nz(if one then (l & 255)*(rhs & 255) else l.toByte*rhs.toByte))
+        if (cfgr & 32) == 0 then budget -= 2
+      case 144 => store(last,l,false)
+      case b if b < 149 => r(11) = (r(15)+n) & 65535
+      case 149 => put(dst,nz(l.toByte.toInt))
+      case 150 =>
+        flag(4,(l & 1) != 0)
+        put(dst,nz(if one && l == 65535 then 0 else l.toShort >> 1))
+      case 151 =>
+        flag(4,(l & 1) != 0)
+        put(dst,nz((l >> 1) | (carry << 15)))
+      case b if b < 158 =>
+        if one then
+          pbr = r(n) & 127
+          put(15,l)
+          cbr = l & 0xfff0
+          invalidate()
+        else put(15,r(n))
+      case 158 => put(dst,nz(l & 255,128))
+      case 159 =>
+        val product = l.toShort*r(6).toShort
+        if one then r(4) = product & 65535
+        flag(4,(product & 32768) != 0)
+        put(dst,nz(product >> 16))
+        budget -= (if (cfgr & 32) != 0 then 6 else 14)
+      case b if b < 176 || b >= 240 =>
+        val short = b < 176
+        val data = if short then immediate() else immediate() | (immediate() << 8)
+        val addr = if short then data*2 else data
+        if one then put(n,load(addr,false))
+        else if two then store(addr,r(n),false)
+        else put(n,if short then data.toByte.toInt else data)
+      case b if b < 192 =>
+        if !has(4096) then
+          src = n
+          return
+        flag(16,(r(n) & 128) != 0)
+        put(dst,nz(r(n)))
+      case 192 => put(dst,nz(l >> 8,128))
+      case b if b < 208 => put(dst,nz(if one then l ^ rhs else l | rhs))
+      case b if b < 223 => put(n,nz(r(n)+1))
+      case 223 =>
+        if alt == 3 then rombr = l & 127
+        else if two then rambr = l & 1
+        else setColor(memory(rombr,r(14)))
+      case b if b < 239 => put(n,nz(r(n)-1))
+      case 239 =>
+        val data = memory(rombr,r(14))
+        val result = alt match
+          case 0 => data
+          case 1 => (data << 8) | (l & 255)
+          case 2 => (l & 0xff00) | data
+          case _ => data.toByte.toInt
+        put(dst,result)
+    src = 0; dst = 0
+    sfr &= ~0x1300

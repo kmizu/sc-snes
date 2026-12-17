@@ -1,0 +1,39 @@
+.root {
+  -fx-font-family: "Yu Gothic UI";
+  -fx-font-size: 14px;
+  -fx-base: #171a31;
+  -fx-background: #101328;
+  -fx-accent: #48477c;
+  -fx-focus-color: #89e8d2;
+  -fx-faint-focus-color: transparent;
+}
+.label, .menu-item .label { -fx-text-fill: #ebedff; }
+.menu-bar, .chrome { -fx-background-color: #111429; }
+.menu-bar { -fx-padding: 4 8; }
+.menu { -fx-padding: 6 12; }
+.menu:hover, .menu:showing, .menu-item:focused { -fx-background-color: #353961; }
+.context-menu { -fx-background-color: #1a1e3b; -fx-padding: 5; -fx-background-radius: 6; }
+.menu-item { -fx-padding: 8 14; -fx-background-radius: 3; }
+.chrome { -fx-padding: 9 18; -fx-spacing: 18; -fx-alignment: center-left; }
+.chrome .label { -fx-text-fill: #aab3da; -fx-font-size: 13px; }
+.chrome .state { -fx-text-fill: #86edd0; -fx-font-weight: bold; }
+.button { -fx-background-color: #30365b; -fx-text-fill: #edf0ff; -fx-padding: 7 16; -fx-cursor: hand; -fx-background-radius: 5; }
+.button:hover, .button:focused { -fx-background-color: #464d77; }
+.button.open {
+  -fx-font-size: 17px;
+  -fx-font-weight: bold;
+  -fx-background-color: #3d969d, #85f2d7;
+  -fx-background-insets: 0 0 -4 0, 0;
+  -fx-padding: 12 37;
+  -fx-text-fill: #111832;
+}
+.button.open:hover, .button.open:focused { -fx-background-color: #54a9ac, #b4ffe9; }
+.button.open:pressed { -fx-translate-y: 3; }
+.drop { -fx-text-fill: #f0eaff; -fx-font-size: 14px; -fx-effect: dropshadow(gaussian,#11132e,5,0.9,0,1); }
+.pause { -fx-font-size: 21px; -fx-font-weight: bold; -fx-background-color: #0e1026ee; -fx-background-radius: 9; -fx-padding: 16 28; }
+.pad-button { -fx-min-width: 98; }
+.pad-button:armed, .pad-button.active { -fx-background-color: #81efd3; -fx-text-fill: #101328; }
+.pad-title { -fx-font-weight: bold; -fx-text-fill: #8ef2dd; }
+.hint { -fx-text-fill: #b4b9dc; }
+.dialog-pane { -fx-background-color: #141831; }
+.dialog-pane:header .header-panel { -fx-background-color: #202546; }

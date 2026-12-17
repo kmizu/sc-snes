@@ -68,7 +68,10 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     if (bank & 64) == 0 then
       if local && a < 2048 then iram(a)
       else if a >= 0x3000 && a <= 0x37ff then iram(a & 2047)
-      else if a >= 0x2300 && a <= 0x230e then ioRead(a & 255)
+      else if a >= 0x2300 && a <= 0x230e then
+        // Check ownership before a read can latch timers or advance the bitstream.
+        if local && a >= 0x2301 && a <= 0x230d || !local && a == 0x2300 then ioRead(a & 255)
+        else -1
       else if a >= 0x6000 && a < 0x8000 then
         val offset = window(a,local)
         if local && reg(37) >= 128 then pixel(offset) else bwRead(offset)
@@ -104,12 +107,16 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     else if bank < 80 then bwWrite(addr,value,local)
     else if local && bank >= 96 && bank < 112 then setPixel(addr & 0xfffff,value)
 
+  private var localBus = 255
   def read(addr: Int): Int =
     localCycle(addr)
-    busRead(addr,true,false) & 255
+    val data = busRead(addr,true,false)
+    if data >= 0 then localBus = data & 255
+    localBus
   def write(addr: Int,value: Int): Unit =
     localCycle(addr)
-    busWrite(addr,value & 255,true)
+    localBus = value & 255
+    busWrite(addr,localBus,true)
   def readHost(addr: Int,dma: Boolean): Int =
     hostCycle(addr,dma)
     busRead(addr,false,dma)

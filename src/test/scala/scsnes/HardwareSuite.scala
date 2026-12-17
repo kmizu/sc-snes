@@ -393,6 +393,23 @@ class HardwareSuite extends munit.FunSuite:
     assert(!sa.irq)
     assertEquals(m.read(0x2300),5)
   }
+  test("SA-1 private ports preserve each bus and ignore host bitstream reads") {
+    val m = board(0x23,0x35)
+    val s = m.expansion.asInstanceOf[Sa1]
+    s.write(0x222a,1)
+    s.write(0,0x21)
+    s.write(1,0x43)
+    s.write(0x2258,0x84)
+    s.write(0x225b,0)
+    m.write(0x100,0xa5)
+    assertEquals(m.read(0x80230d),0xa5)
+    assertEquals(s.read(0x230c),0x21)
+    assertEquals(s.read(0x2300),0x21)
+    for i <- 1 to 14 do assertEquals(m.read(0x2300+i),0xa5)
+    assertEquals(s.read(0x230d),0x43)
+    assertEquals(s.read(0x230c),0x32)
+  }
+
   test("SA-1 signed arithmetic, packed pixels, DMA and bitstream") {
     val m = board(0x23,0x35)
     val s = m.expansion.asInstanceOf[Sa1]

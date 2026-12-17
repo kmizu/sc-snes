@@ -27,36 +27,60 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
     debt += clocks
     while debt > 0 do
       if halted then
-        advance(debt)
+        advance(debt,debt)
         debt = 0
       else debt -= step()
 
   // The DSP shares ARAM with the CPU. Even a plain RAM store can
   // coincide with a sample fetch or echo write in the same instruction.
-  private var elapsed, synced = 0
-  private def access(): Unit =
+  private var elapsed, synced, waits = 0
+  private var test = 0x0a
+  private def timersEnabled = (test & 9) == 8
+  private val ticks = Array(1,2,5,10)
+  private def spend(count: Int,speed: Int): Unit =
+    val actual = count*ticks(speed)
+    waits += actual-count
+    advance(actual,count << speed)
+  private def access(address: Int): Unit =
+    val internal = test >> 6
+    if elapsed > synced then spend(elapsed-synced,internal)
     elapsed += 1
-    advance(elapsed-synced)
     synced = elapsed
+    val io = (address & 0xfff0) == 0xf0 || (address >= 0xffc0 && (control & 128) != 0)
+    spend(1,if io then internal else (test >> 4)&3)
 
-  private def advance(count: Int): Unit =
+  private def pulse(i: Int): Unit =
+    if (control & (1 << i)) != 0 then
+      timer(i) = (timer(i)+1) & 255
+      if timer(i) == target(i) then
+        timer(i) = 0
+        counter(i) = (counter(i)+1) & 15
+
+  private def writeTest(value: Int): Unit =
+    if !has(32) then
+      val was = timersEnabled
+      test = value
+      // The gated clock drives the timer on its falling edge. Disabling
+      // a high clock line itself produces one last edge.
+      if was && !timersEnabled then
+        if divider(0) >= 64 then pulse(0)
+        if divider(1) >= 64 then pulse(1)
+        if divider(2) >= 8 then pulse(2)
+
+  private def advance(count: Int,timerClocks: Int): Unit =
     dsp.advance(count)
     var i = 0
     while i < 3 do
       val period = if i == 2 then 16 else 128
-      divider(i) += count
+      divider(i) += timerClocks
       while divider(i) >= period do
         divider(i) -= period
-        if (control & (1 << i)) != 0 then
-          timer(i) = (timer(i)+1) & 255
-          if timer(i) == target(i) then
-            timer(i) = 0
-            counter(i) = (counter(i)+1) & 15
+        if timersEnabled then pulse(i)
       i += 1
 
   private def read(addr: Int): Int =
     val t = addr & 65535
-    access()
+    access(t)
     t match
       case 240 | 241 | 250 | 251 | 252 => 0
       case 242 => dspAddress
@@ -69,13 +93,14 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
         counter(t-253) = 0
         n
       case n if n >= 0xffc0 && (control & 128) != 0 => bootstrap(n-0xffc0)
-      case _ => ram(t)
+      case _ => if (test & 4) != 0 then 0x5a else ram(t)
   private def write(addr: Int,value: Int): Unit =
     val t = addr & 65535
-    access()
+    access(t)
     val v = value & 255
-    ram(t) = v
+    if (test & 6) == 2 then ram(t) = v
     t match
+      case 240 => writeTest(v)
       case 241 =>
         if (v & 16) != 0 then
           input(0) = 0; input(1) = 0
@@ -103,13 +128,11 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   private def dp(addr: Int) = ((p & 32) << 3) | (addr & 255)
   private def pair(addr: Int) = read(dp(addr)) | (read(dp(addr+1)) << 8)
   private def push(v: Int): Unit =
-    access()
-    ram(256+s) = v & 255
+    write(256+s,v)
     s = (s-1) & 255
   private def pop(): Int =
-    access()
     s = (s+1) & 255
-    ram(256+s)
+    read(256+s)
   private def call(dest: Int): Unit =
     push(pc >> 8)
     push(pc)
@@ -168,6 +191,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   def step(): Int =
     elapsed = 0
     synced = 0
+    waits = 0
     val op = next()
     val lo = op & 15
     val mode = op & 31
@@ -350,8 +374,8 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
         a = nz(a)
       case 0xef | 0xff => halted = true
     val total = cycles(op) + extra
-    advance(total-synced)
-    total
+    if total > synced then spend(total-synced,test >> 6)
+    total+waits
 
 object Spc:
   // Independently assembled SPC700 program implementing the port handshake.

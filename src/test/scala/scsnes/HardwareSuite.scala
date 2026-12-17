@@ -442,6 +442,23 @@ class HardwareSuite extends munit.FunSuite:
       Files.delete(dir)
   }
 
+  test("two 64 KiB DMA transfers into the APU cannot overrun a field of audio") {
+    val bytes = rom()
+    Array(0xa9,3,0x8d,0x0b,0x42,0xdb).map(_.toByte).copyToArray(bytes)
+    val m = new Machine(Cartridge.parse(bytes))
+    for ch <- 0 to 1 do
+      m.write(0x4301+ch*16,0x40)
+      m.write(0x4304+ch*16,0x7e)
+    var total = 0
+    for _ <- 1 to 4 do
+      m.frame(false)
+      val n = m.apu.dsp.samples
+      assert(n >= 531 && n <= 534,s"$n samples")
+      total += n
+    assert(m.cpu.stopped)
+    assert(math.abs(total-2130) <= 1)
+  }
+
   test("SPC700 port latches survive changes to underlying ARAM by the DSP") {
     val code = new Array[Int](64)
     Array(0x8f,0x55,0xf2,0x8f,0x12,0xf8,0x8f,0x34,0xf9,

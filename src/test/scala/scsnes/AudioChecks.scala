@@ -7,7 +7,32 @@ object AudioChecks:
   private def text(m: Machine,start: Int,end: Int): String =
     m.ppu.vram.slice(start,end).map(v => (v&255).toChar).mkString
 
+  private def testRegister(): Unit =
+    val names = Seq("1-test_exec_from_io","2-test_single_instr","3-test_write_disable",
+      "4-test_ram_disable","test_ram_disable_ipl","test_speed","test_timer_speed",
+      "test_timer_speed2","test_timer_speed3","test_timer_speed_2","test_timer_stop","test_timer_stop2")
+    for name <- names do
+      val m = new Machine(Cartridge.load(Path.of("target/rom-tests/spc",name+".smc")))
+      for _ <- 1 to 520 do m.frame(false)
+      val screen = text(m,0x780,0xb00).replaceAll("[^!-~]+"," ")
+      val trace = name == "test_speed" || name == "test_timer_speed3"
+      val result = if trace then "Done" else "Passed"
+      require(screen.contains(result) && !screen.contains("Failed"),s"$name $screen")
+      if trace then
+        val measurements = """([\dA-F]A) (\d+)""".r.findAllMatchIn(screen)
+          .map(m => (Integer.parseInt(m.group(1),16),m.group(2).toInt)).toList
+        require(measurements.map(_._1) == List(0,1,2,3,4,5,6,7,12,13,14,15).map(_*16+10),screen)
+        for (test,ticks) <- measurements do
+          val internal = test >> 6
+          val external = (test >> 4)&3
+          val estimated =
+            if name == "test_speed" then 251.0 / (1+internal*internal)
+            else 8192.0 / ((1 << internal)+(2 << external))
+          require(math.abs(ticks-estimated) <= 1.5,s"$name $test $ticks $estimated")
+      println(s"SPC700 $name $result")
+
   def main(args: Array[String]): Unit =
+    testRegister()
     val instruction = """Opcode: \$([0-9A-F]{2})""".r
     val programs = Seq(
       "ADC" -> "88 85 84 95 96 94 87 97 86 99 98 89 7A",

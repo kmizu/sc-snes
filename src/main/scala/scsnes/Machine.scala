@@ -132,7 +132,9 @@ final class Machine(val cart: Cartridge) extends Bus:
   private def readIO(reg: Int): Int = reg match
     case 0x2137 if io(0x201) < 128 => busValue
     case r if r >= 0x2134 && r <= 0x213f => ppu.read(r & 63,elapsed/4,line,busValue)
-    case r if r >= 0x2140 && r <= 0x217f => apu.output(r & 3)
+    case r if r >= 0x2140 && r <= 0x217f =>
+      syncAudioPort()
+      apu.output(r & 3)
     case 0x2180 =>
       val b = wram(waddr) & 255
       waddr = (waddr+1) & 131071
@@ -159,7 +161,9 @@ final class Machine(val cart: Cartridge) extends Bus:
 
   private def writeIO(reg: Int, v: Int): Unit = reg match
     case r if r >= 0x2100 && r < 0x2134 => ppu.write(r & 63,v)
-    case r if r >= 0x2140 && r <= 0x217f => apu.input(r & 3) = v
+    case r if r >= 0x2140 && r <= 0x217f =>
+      syncAudioPort()
+      apu.input(r & 3) = v
     case 0x2180 =>
       wram(waddr) = v.toByte
       waddr = (waddr+1) & 131071
@@ -299,8 +303,22 @@ final class Machine(val cart: Cartridge) extends Bus:
       waitClocks = 0
       elapsed += clocks
     if expansion != null && !clockPorts then expansion.run(end-sliceStart)
-    // Run the APU at 1.024 MHz, independently of PAL/NTSC video timing.
-    audioClock += (end-sliceStart).toLong * 1024000
+    audioTo(end)
+
+  private var audioPosition = 0
+  private var audioLimit = 0
+  private def syncAudioPort(): Unit =
+    // Port transfers can form an entire handshake within one CPU slice.
+    // Include access clocks already charged for the current instruction.
+    val time = elapsed + waitClocks + (if inDma then 0 else busCycles*6)
+    // A long multi-channel DMA can extend beyond this field. PCM for
+    // later fields must not be emitted into this field's buffer.
+    audioTo(time.min(audioLimit))
+
+  private def audioTo(end: Int): Unit =
+    if end <= audioPosition then return
+    audioClock += (end-audioPosition).toLong * 1024000
+    audioPosition = end
     val quota = (audioClock / clock).toInt
     audioClock %= clock
     apu.run(quota)
@@ -324,6 +342,7 @@ final class Machine(val cart: Cartridge) extends Bus:
     val short = !cart.pal && !interlace && ppu.oddField
     val long = cart.pal && interlace && ppu.oddField
     fieldClocks = 1364*fieldLines + (if short then -4 else if long then 4 else 0)
+    audioLimit = fieldClocks
     while line < fieldLines do
       val length = if short && line == 240 then 1360 else if long && line == 311 then 1368 else 1364
       sliceStart = 0
@@ -356,6 +375,10 @@ final class Machine(val cart: Cartridge) extends Bus:
       if light*4 >= 1096 && fire && light*4 > irqAt then detect()
       slice(length)
       elapsed -= length
+      // A port access in the last instruction may fall on the next line.
+      // Keep that partial line, just as we keep the CPU's clock debt.
+      audioPosition -= length
+      audioLimit -= length
       line += 1
 
   io(0x201) = 255

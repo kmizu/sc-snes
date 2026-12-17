@@ -380,6 +380,69 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(p.width,256)
   }
 
+  test("Small LoROM SRAM upper mirrors survive CPU writes, DMA reads and a save reload") {
+    for exponent <- Seq(1,3,5) do
+      val b = rom()
+      b(0x7fd8) = exponent.toByte
+      // Write through $70:ffff, then DMA the same byte from $ff:ffff to WRAM.
+      val code = Seq(0xa9,0x6b,0x8f,0xff,0xff,0x70,0xa9,1,0x8d,0x0b,0x42,0xdb)
+      code.zipWithIndex.foreach((v,i) => b(i) = v.toByte)
+      val m = new Machine(Cartridge.parse(b))
+      Seq(0,0x80,255,255,255,1,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.frame(false)
+      assert(m.cpu.stopped)
+      assertEquals(m.wram(0).toInt,0x6b)
+      assertEquals(m.read(0x707fff),0x6b)
+      m.write(0x7d8000,0x5c)
+      m.write(0x7e8000,0x13)
+      m.write(0x7f8000,0x14)
+      assertEquals(m.read(0x700000),0x5c)
+      val dir = Files.createTempDirectory("scsnes-lorom-mirror")
+      val file = dir.resolve(m.cart.id+".srm")
+      try
+        m.cart.save(dir)
+        assertEquals(Files.size(file),1024L << exponent)
+        val restored = Cartridge.parse(b)
+        restored.restore(dir)
+        val other = new Machine(restored)
+        for bank <- (0x70 to 0x7d) ++ (0xf0 to 0xff) do
+          assertEquals(other.read((bank << 16) | 0x8000),0x5c)
+          assertEquals(other.read((bank << 16) | 0xffff),0x6b)
+      finally
+        Files.deleteIfExists(file)
+        Files.deleteIfExists(dir)
+  }
+
+  test("A 2 MiB LoROM with volatile RAM mirrors A15 without creating a save") {
+    val b = rom().padTo(0x200000,0.toByte)
+    b(0x7fd6) = 1
+    b(0x7fd7) = 11
+    b(0x7fd8) = 5
+    val m = new Machine(Cartridge.parse(b))
+    m.write(0xff8001,0x33)
+    assertEquals(m.read(0x700001),0x33)
+    assert(!m.cart.battery)
+    val dir = Files.createTempDirectory("scsnes-volatile")
+    try
+      m.cart.save(dir)
+      assert(!Files.exists(dir.resolve(m.cart.id+".srm")))
+    finally Files.deleteIfExists(dir)
+  }
+
+  test("Large LoROM, large SRAM and ROM-only boards keep upper banks mapped to ROM") {
+    for (length,romSize,ramSize) <- Seq((0x400000,12,3),(0x400000,11,3),(0x10000,12,3),(0x10000,6,6),(0x10000,6,0)) do
+      val b = rom().padTo(length,0.toByte)
+      b(0x7fd7) = romSize.toByte
+      b(0x7fd8) = ramSize.toByte
+      if ramSize == 0 then b(0x7fd6) = 0
+      b(0x380123 & (length-1)) = 0x42
+      val m = new Machine(Cartridge.parse(b))
+      m.write(0x700123,0x55)
+      m.write(0x708123,0x77)
+      assertEquals(m.read(0xf08123),0x42)
+      if ramSize != 0 then assertEquals(m.read(0xf00123),0x55)
+  }
+
   test("LoROM/HiROM reset, native widths, header removal and SRAM persistence") {
     for hi <- Seq(true,false) do
       val cart = Cartridge.parse(new Array[Byte](512) ++ rom(hi))

@@ -102,13 +102,19 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
       case Mapping.ExHiROM => (address & 0x3fffff) | ((~address >> 1) & 0x400000)
     linearRom(linear)
 
+  // Older LoROM boards do not decode A15 for SRAM. The header has no
+  // board revision, so use both the advertised and actual ROM sizes.
+  private val fullBankRam = mapping == Mapping.LoROM && bs.isEmpty &&
+    (chip == 1 || chip == 2) && rom.length <= 0x200000 &&
+    (rom(h+23) & 255) <= 11 && ram.length <= 0x8000
+
   def ramIndex(bank: Int, low: Int): Int =
     val b = bank & 127
     if gb.nonEmpty then -1
     else if turbo.nonEmpty then turbo.get.ramIndex(bank,low)
     else if ram.isEmpty || seta || spc7110 || obc1 || sdd1 then -1
-    else if mapping.lowBanks && b >= 0x70 && low < 0x8000 then
-      ((b << 15) | low) & (ram.length - 1)
+    else if mapping.lowBanks && b >= 0x70 && (low < 0x8000 || fullBankRam) then
+      ((b << 15) | (low & 0x7fff)) & (ram.length - 1)
     else if !mapping.lowBanks && b >= 32 && b < 64 && low >= 0x6000 && low < 0x8000 then
       ((b << 13) | (low & 8191)) & (ram.length - 1)
     else -1

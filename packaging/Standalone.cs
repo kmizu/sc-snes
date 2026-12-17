@@ -10,7 +10,6 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("sc-snes")]
 [assembly: AssemblyProduct("sc-snes")]
 [assembly: AssemblyDescription("sc-snes standalone SNES emulator")]
-[assembly: AssemblyVersion("1.0.0.0")]
 
 // Only the Windows packaging shim lives here. The embedded jpackage image
 // contains the Scala application and its own Java runtime.

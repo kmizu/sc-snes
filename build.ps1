@@ -164,22 +164,27 @@ try {
                 !(Test-Path -LiteralPath "$app/app/sc-snes.cfg")) { throw "Unexpected package directory: $app" }
             Remove-Item -LiteralPath $app -Recurse -Force
         }
-        & "$jdk/bin/jpackage.exe" --type app-image --name sc-snes --app-version 1.0.0 `
+        $version = (Get-Content target/app-version.txt -Raw).Trim()
+        if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid application version: $version" }
+        "[assembly: System.Reflection.AssemblyVersion(`"$version.0`")]" | Set-Content target/AppVersion.cs -Encoding ascii
+        & "$jdk/bin/jpackage.exe" --type app-image --name sc-snes --app-version $version `
             --input target/app --icon assets/sc-snes.ico --main-jar sc-snes.jar --main-class scsnes.Main --dest $out `
             --java-options '--enable-native-access=ALL-UNNAMED' --java-options '-Dfile.encoding=UTF-8' `
             --add-modules 'java.base,java.desktop,java.prefs,java.logging,java.management,java.scripting,java.xml,jdk.charsets,jdk.unsupported,jdk.localedata'
         if ($LASTEXITCODE -ne 0) { throw 'jpackage failed' }
-        Copy-Item README.md,THIRD-PARTY.md -Destination $app
+        Copy-Item README.md,THIRD-PARTY.md,COMPATIBILITY.md -Destination $app
         $payload = Join-Path $PSScriptRoot 'target/image.zip'
         if (Test-Path -LiteralPath $payload) { Remove-Item -LiteralPath $payload }
         [IO.Compression.ZipFile]::CreateFromDirectory($app, $payload)
         & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 `
             /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll `
             /reference:System.Windows.Forms.dll /win32icon:assets\sc-snes.ico `
-            "/resource:target\image.zip,sc-snes.zip" /out:target\sc-snes.exe packaging\Standalone.cs
+            "/resource:target\image.zip,sc-snes.zip" /out:target\sc-snes.exe packaging\Standalone.cs target\AppVersion.cs
         if ($LASTEXITCODE -ne 0) { throw 'Standalone launcher build failed' }
         Copy-Item -LiteralPath target/sc-snes.exe -Destination dist/sc-snes.exe -Force
-        Get-FileHash dist/sc-snes.exe | Format-List Path,Hash
+        $digest = Get-FileHash dist/sc-snes.exe -Algorithm SHA256
+        "$($digest.Hash.ToLowerInvariant())  sc-snes.exe" | Set-Content dist/sc-snes.exe.sha256 -Encoding ascii
+        $digest | Format-List Path,Hash
     }
     if ($Run) {
         $argsForApp = @()

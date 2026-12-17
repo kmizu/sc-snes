@@ -1,5 +1,5 @@
 name := "sc-snes"
-version := "1.0.0"
+version := "0.1.0"
 scalaVersion := "3.8.4"
 Compile / mainClass := Some("scsnes.Main")
 Compile / run / fork := true
@@ -24,6 +24,7 @@ libraryDependencies ++= Seq("base", "graphics", "controls").map { m =>
 lazy val stage = taskKey[File]("Gather runtime jars and native libraries for jpackage")
 stage := {
   val out = target.value / "app"
+  IO.write(target.value / "app-version.txt", version.value)
   IO.delete(out)
   IO.createDirectory(out)
   val jar = (Compile / packageBin).value

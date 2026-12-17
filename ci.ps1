@@ -3,6 +3,16 @@ $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
     ./build.ps1 -RomTests -ChipTests -HardwareTests -Package
+    $version = (Get-Content target/app-version.txt -Raw).Trim()
+    $launcher = Get-Item dist/sc-snes.exe
+    if ($launcher.VersionInfo.FileVersion -ne "$version.0") { throw "Launcher version mismatch" }
+    if ((Get-Item target/image/sc-snes/sc-snes.exe).VersionInfo.FileVersion -ne $version) {
+        throw 'Bundled application version mismatch'
+    }
+    $sha = (Get-FileHash $launcher.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ((Get-Content dist/sc-snes.exe.sha256 -Raw).Trim() -cne "$sha  sc-snes.exe") {
+        throw 'Standalone checksum mismatch'
+    }
     $files = Get-ChildItem -LiteralPath target/image/sc-snes -File -Recurse
     $unexpected = $files | Where-Object { $_.Extension -in '.sfc','.smc','.fig','.swc','.1','.2','.3','.4','.5','.6','.7','.8','.9','.st','.bs','.bsflash','.gb','.sgb','.gbc','.srm','.rtc','.rom','.state','.mp4' -or $_.Name -in 'stbios.bin','BS-X.bin' -or $_.Name -like 'BSX????-*.bin' }
     if ($unexpected) { throw "Unexpected package content: $unexpected" }

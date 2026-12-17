@@ -596,6 +596,34 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(d.reg(8),95)
   }
 
+  test("S-DSP KON and the ADSR rate divider keep the same phase at both key slots") {
+    // Rate 28 ticks every fourth sample. With maximum sustain and no
+    // sustain decay, the first decay proposal must miss the tick in both
+    // possible alignments of the two-sample KON latch.
+    for offset <- Seq(0,2) do
+      val ram = new Array[Int](65536)
+      ram(0x201) = 1
+      ram(0x100) = 0xc3
+      ram(0x101) = 0x77
+      ram(0x102) = 0x77
+      val d = new Dsp(ram)
+      d.write(0x6c,0)
+      d.write(0x6d,0x40)
+      d.write(0x5d,2)
+      d.write(0x4d,1)
+      d.write(0,127)
+      d.write(5,0xef)
+      d.write(6,0xe0)
+      d.advance(32*offset)
+      d.write(0x4c,1)
+      d.advance(32*9)
+      def echo = ram(0x4000) | (ram(0x4001) << 8)
+      val peak = echo
+      assert(peak > 0)
+      d.sample()
+      assertEquals(echo,peak)
+  }
+
   test("BRR at pitch zero holds the first four-sample window and follows gain changes") {
     val ram = new Array[Int](65536)
     ram(0x201) = 1 // keep the directory outside the initial echo buffer at $0000

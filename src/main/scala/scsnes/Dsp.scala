@@ -33,7 +33,10 @@ final class Dsp(ram: Array[Int]):
   var samples = 0
   private val rates = Array(0,2048,1536,1280,1024,768,640,512,384,320,256,192,160,128,96,80,
     64,48,40,32,24,20,16,12,10,8,6,5,4,3,2,1)
-  private var time, keyOn, echoPos, echoBase, echoLength, ring = 0
+  // Phase 30 decrements before testing the envelope rates. The first
+  // key latch coincides with an even counter (zero), then every other sample.
+  private var time = 1
+  private var keyOn, echoPos, echoBase, echoLength, ring = 0
   private var noise = 0x4000
   private val history = Array.ofDim[Int](2,8)
   private val offsets = Array.tabulate(32) { index =>

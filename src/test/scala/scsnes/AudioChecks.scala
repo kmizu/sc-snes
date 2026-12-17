@@ -56,24 +56,26 @@ object AudioChecks:
       require(passed == expected,s"$name missing ${expected -- passed}")
       println(s"SPC700 $name ${passed.size} opcodes OK")
 
-    for name <- Seq("spc_mem_access_times","spc_timer") do
+    for name <- Seq("spc_mem_access_times","spc_timer","spc_dsp6") do
       val m = load(name)
-      for _ <- 1 to 1500 do m.frame(false)
-      require(text(m,0x600,0xc00).contains("PASSED TESTS") && m.apu.output(3) == 1,name)
+      val frames = if name == "spc_dsp6" then 9400 else 1500
+      for _ <- 1 to frames do m.frame(false)
+      val screen = text(m,0x600,0xc00)
+      require(screen.contains("PASSED TESTS") && !screen.contains("Failed") && m.apu.output(3) == 1,name)
+      if name == "spc_dsp6" then require(screen.contains("Timing/Voice/V9 envx"),screen)
       println(s"blargg $name PASSED TESTS")
 
-    // These two collections still have known failures after the milestones.
-    // Stop at the next test's heading. This is not a pass for the full ROM.
-    for (name,next) <- Seq("spc_smp" -> "verify IPL ROM","spc_dsp6" -> "Random/brr while playing") do
-      val m = load(name)
-      var frame = 0
-      var reached = false
-      while frame < 5500 && !reached do
-        m.frame(false)
-        frame += 1
-        if frame%2 == 0 then
-          val screen = text(m,0x600,0xc00).toLowerCase(java.util.Locale.ROOT)
-          reached = screen.contains(next.toLowerCase(java.util.Locale.ROOT))
-          require(!screen.contains("failed") || reached,s"$name failed before $next")
-      require(reached,s"$name did not reach $next")
-      println(s"blargg $name bounded check reached $next after $frame frames")
+    // Our independently assembled IPL differs from the console's firmware.
+    // Check progress up to the byte comparison, not a pass for the full ROM.
+    val m = load("spc_smp")
+    var frame = 0
+    var reached = false
+    while frame < 5500 && !reached do
+      m.frame(false)
+      frame += 1
+      if frame%2 == 0 then
+        val screen = text(m,0x600,0xc00).toLowerCase(java.util.Locale.ROOT)
+        reached = screen.contains("verify ipl rom")
+        require(!screen.contains("failed") || reached,"spc_smp failed before verify IPL ROM")
+    require(reached,"spc_smp did not reach verify IPL ROM")
+    println(s"blargg spc_smp bounded check reached verify IPL ROM after $frame frames")

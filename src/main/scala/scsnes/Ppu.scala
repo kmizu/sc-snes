@@ -252,20 +252,22 @@ final class Ppu(pal: Boolean):
     val scale = if high then 2 else 1
     val hori = sx(bg) * scale
     val fine = sx(bg) & 7
-    val offsetShift = if (r(5) & 64) != 0 then 4 else 3
+    val offsetYShift = if (r(5) & 64) != 0 then 4 else 3
+    // In mode 6 both BG3 cell sizes span 16 hires pixels (8 dots).
+    val offsetXShift = if high then 3 else offsetYShift
     def sampleTile(screenX: Int): Int =
       var px = screenX+hori
       var py = y+sy(bg)
       if off && screenX + fine*scale >= 8*scale then
         // OPT columns are in 256-dot coordinates, even in mode 6.
-        val ox = ((sx(2) & ~7) + screenX/scale + fine - 8) >> offsetShift
-        val hv = tilemap(2,ox,sy(2) >> offsetShift)
+        val ox = ((sx(2) & ~7) + screenX/scale + fine - 8) >> offsetXShift
+        val hv = tilemap(2,ox,sy(2) >> offsetYShift)
         val mask = 0x2000 << bg
         if (hv & mask) != 0 then
           if mode == 4 && (hv & 32768) != 0 then py = y+hv
           else px = screenX + (fine + (hv & 0x3f8))*scale
         if mode != 4 then
-          val vv = tilemap(2,ox,(sy(2)+8) >> offsetShift)
+          val vv = tilemap(2,ox,(sy(2)+8) >> offsetYShift)
           if (vv & mask) != 0 then py = y+vv
       val tile = tilemap(bg,px >> tw,py >> th)
       if (tile & 0x4000) != 0 then px = ~px

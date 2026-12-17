@@ -267,6 +267,68 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(p.pixels(512) & 0xffffff,if (mask & 1) != 0 then 0xff0000 else 0)
   }
 
+  test("Mode 6 BG3 uses one offset per 16 hires pixels even with tall cells") {
+    for tall <- Seq(false,true); fine <- 0 until 8; scroll <- Seq(0,8,248,504) do
+      val p = new Ppu(false)
+      p.write(0,15)
+      p.write(5,if tall then 0x46 else 6)
+      p.write(9,9) // two horizontal BG3 pages at $0800 and $0c00
+      p.write(11,1)
+      p.write(44,1)
+      p.write(45,1)
+      p.write(13,fine)
+      p.write(13,0)
+      p.write(17,scroll & 255)
+      p.write(17,scroll >> 8)
+      // Both halves of every BG1 cell encode the source row in its color.
+      for row <- 0 until 8 do
+        val c = row+1
+        for tile <- 0 to 1 do
+          p.vram(0x1000+16*tile+row) = (c & 1)*255 | ((c >> 1) & 1)*0xff00
+          p.vram(0x1008+16*tile+row) = ((c >> 2) & 1)*255 | ((c >> 3) & 1)*0xff00
+        p.palette(c) = c
+      // Even BG3 rows supply both offsets for tall cells. Low bits only
+      // change vertical scroll, so the row number identifies the lookup.
+      for i <- 0 until 64 do
+        val page = if i < 32 then 0x800 else 0xc00
+        val row = if tall then 0 else 32
+        p.vram(page+row+(i & 31)) = 0x2000 | (1+(i*5+i/32)%7)
+      p.draw(0)
+      for x <- 0 until 512 do
+        val col = (x+2*fine)/16
+        val entry = (scroll/8+col-1) & 63
+        val dy = if col == 0 then 0 else 1+(entry*5+entry/32)%7
+        val red = (((1+dy)&7)+1)*255
+        assertEquals((p.pixels(x) >> 16)&255,(red+15)/31,s"tall=$tall fine=$fine scroll=$scroll x=$x")
+  }
+
+  test("Mode 6 tall BG3 cells fetch horizontal and vertical offsets across four map pages") {
+    val p = new Ppu(false)
+    p.write(0,15)
+    p.write(5,0x46)
+    p.write(9,0x13) // four pages at $1000, $1400, $1800, $1c00
+    p.write(11,3)
+    p.write(44,1)
+    p.write(45,1)
+    p.write(17,248)
+    p.write(17,0)
+    p.write(18,248)
+    p.write(18,1) // BG3 VOFS=504: row 31, then row 32 at VOFS+8
+    p.vram(0x1000+31*32+31) = 0x2008
+    p.vram(0x1400+31*32) = 0x2010
+    p.vram(0x1800+31) = 0x2008
+    p.vram(0x1c00) = 0x2010
+    // BG1 has one red cell at (2,1) and one green cell at (4,2).
+    p.vram(32+2) = 2
+    p.vram(64+4) = 4
+    for tile <- 2 to 5 do p.vram(0x3001+tile*16) = if tile < 4 then 255 else 0xff00
+    p.palette(1) = 31
+    p.palette(2) = 31 << 5
+    p.draw(0)
+    assertEquals(p.pixels.take(48).map(_ & 0xffffff).toList,
+      List.fill(16)(0) ++ List.fill(16)(0xff0000) ++ List.fill(16)(0xff00))
+  }
+
   test("16x16 BG3 offset cells repeat horizontally and sample VOFS and VOFS+8 separately") {
     val p = new Ppu(false)
     p.write(0,15)

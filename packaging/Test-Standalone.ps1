@@ -97,6 +97,19 @@ try {
     Write-Output 'OK: bundled Java and SDL, clean shutdown, standalone EXE only'
 } finally {
     foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key]) }
-    if ($wrapper -and !$wrapper.HasExited) { $wrapper.Kill($true) }
-    if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe }
+    if ($wrapper -and !$wrapper.HasExited) {
+        $wrapper.Kill($true)
+        [void]$wrapper.WaitForExit(5000)
+    }
+    # Windows may hold the copied executable briefly even after process exit.
+    # Retry sharing/lock violations only. Other cleanup failures stay visible.
+    for ($attempt = 0; Test-Path -LiteralPath $exe; $attempt++) {
+        try {
+            Remove-Item -LiteralPath $exe -ErrorAction Stop
+            break
+        } catch [System.IO.IOException] {
+            if ($attempt -ge 20 -or ($_.Exception.HResult -band 65535) -notin 32,33) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
 }

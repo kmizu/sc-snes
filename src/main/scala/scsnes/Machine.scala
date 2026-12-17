@@ -73,6 +73,11 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
   private var refreshAt = Int.MaxValue
   private var lastCycle, checked = 0
   private var polledIrq, polledNmi = false
+  // Keep the level at the start of the last CPU cycle. A cartridge
+  // register access in that cycle may itself acknowledge or enable IRQ.
+  private var cartridgeIrq = false
+  private inline def sampleCartridge(): Unit =
+    cartridgeIrq = expansion != null && expansion.irq
   private var lockAt = -1
   private def cycleTime = elapsed+waitClocks+(if inDma then dmaOffset else busCycles*6)
   private def readTime = cycleTime-(if inDma then 0 else 4)
@@ -155,6 +160,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
 
   override def idle(): Unit =
     arbitrate(6)
+    sampleCartridge()
     lastCycle = cycleTime
     busCycles += 1
     if aluCycles > 0 then mathCycle()
@@ -169,6 +175,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
         else if (addr & 0x6000) == 0x2000 || (addr & 0x6000) == 0x4000 then 6
         else 8
       arbitrate(speed)
+      sampleCartridge()
       lastCycle = cycleTime
       busCycles += 1
       waitClocks += speed-6
@@ -485,14 +492,19 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     polledNmi = false
     val masked = (cpu.p & 4) != 0
     val cycles = cpu.step()
+    // Let an independently clocked chip assert IRQ during earlier idle
+    // cycles, before sampling the final (possibly discarded fetch) cycle.
+    if clockPorts then
+      while cycles > busCycles+1 do idle()
     if cycles > busCycles then
       if resume || cycleTime+(cycles-busCycles-1)*6 >= hRequest then
         while cycles > busCycles do idle()
       else
         lastCycle = elapsed+waitClocks+(cycles-1)*6
         refresh(lastCycle)
+        sampleCartridge()
     if checked != lastCycle then poll(lastCycle)
-    val irq = polledIrq || (expansion != null && expansion.irq)
+    val irq = polledIrq || (lockAt != lastCycle && cartridgeIrq)
     if polledNmi || irq then cpu.waiting = false
     cpu.nmi = polledNmi
     val maskAtPoll = cpu.opcode match

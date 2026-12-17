@@ -530,6 +530,50 @@ class HardwareSuite extends munit.FunSuite:
     bytes(0x7fd6) = kind.toByte
     new Machine(Cartridge.parse(bytes))
 
+  test("5A22 samples Super FX IRQ before the final SFR read acknowledges it") {
+    val b = rom()
+    b(0x7fd6) = 0x13
+    // CLI delays IRQ recognition until LDA $3031. Its last read clears IRQ.
+    Seq(0x58,0xad,0x31,0x30,0xe8,0xdb).zipWithIndex.foreach((v,i) => b(i) = v.toByte)
+    b(0x7ffe) = 0x40
+    b(0x7fff) = 0x80.toByte
+    b(0x40) = 0xc8.toByte // INY, STP
+    b(0x41) = 0xdb.toByte
+    val m = new Machine(Cartridge.parse(b))
+    m.write(0x310f,0)
+    m.write(0x301f,0)
+    m.expansion.run(20)
+    assert(m.expansion.irq)
+    m.frame(false)
+    assert(!m.expansion.irq)
+    assertEquals(m.cpu.a & 128,128)
+    assertEquals((m.cpu.x,m.cpu.y),(0,1))
+    assertEquals(m.read(0x1fe),4)
+  }
+
+  test("5A22 samples SA-1 IRQ before a final write enables or acknowledges it") {
+    for clear <- Seq(false,true) do
+      val b = rom()
+      b(0x7fd5) = 0x23
+      b(0x7fd6) = 0x35
+      // LDA #$80, CLI, STA $2201 or $2202, INX, STP
+      Seq(0xa9,128,0x58,0x8d,if clear then 2 else 1,0x22,0xe8,0xdb)
+        .zipWithIndex.foreach((v,i) => b(i) = v.toByte)
+      b(0x7ffe) = 0x40
+      b(0x7fff) = 0x80.toByte
+      b(0x40) = 0xc8.toByte
+      b(0x41) = 0xdb.toByte
+      val m = new Machine(Cartridge.parse(b))
+      m.expansion.asInstanceOf[Sa1].write(0x2209,128)
+      if clear then m.write(0x2201,128)
+      assertEquals(m.expansion.irq,clear)
+      m.frame(false)
+      assertEquals(m.expansion.irq,!clear)
+      assertEquals(m.cpu.y,1)
+      assertEquals(m.cpu.x,if clear then 0 else 1)
+      assertEquals(m.read(0x1fe),if clear then 6 else 7)
+  }
+
   test("SA-1 ROM contention expires during a scheduler slice") {
     def trace(chunk: Int) =
       val m = board(0x23,0x35)

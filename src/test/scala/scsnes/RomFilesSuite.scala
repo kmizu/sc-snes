@@ -10,7 +10,7 @@ class RomFilesSuite extends munit.FunSuite:
     val data = Array.tabulate[Byte](size)(i => (i >> 15).toByte)
     val h = layout.header
     data(h+21) = (layout match
-      case Mapping.LoROM => 0x20
+      case Mapping.LoROM | Mapping.ExLoROM => 0x20
       case Mapping.HiROM => 0x21
       case Mapping.ExHiROM => 0x35).toByte
     data(h+22) = 2
@@ -107,6 +107,29 @@ class RomFilesSuite extends munit.FunSuite:
   test("Incompatible page counts are rejected when forcing a copier layout"):
     for (format,size) <- Seq(RomLayout.GD24 -> 0x200000,RomLayout.Type2 -> 0x180000,RomLayout.Type1 -> 0x18000) do
       intercept[RomLayout.InvalidSize](Cartridge.parse(fixture(Mapping.LoROM,size),format))
+
+  test("ExLoROM boots above 4 MiB and crosses both halves without aliasing SRAM or WRAM"):
+    for size <- Seq(0x600000,0x800000) do
+      val raw = fixture(Mapping.ExLoROM,size)
+      // Reset in bank 00, jump to bank 80 and move a byte from bank 40 to SRAM.
+      Array(0x5c,0,0x80,0x80).map(_.toByte).copyToArray(raw,0x400000)
+      Array(0xaf,0x20,0x80,0x40,0x8f,0x10,0,0x70,0xdb).map(_.toByte).copyToArray(raw)
+      for image <- Seq(raw,copier(raw)) do
+        val cart = Cartridge.parse(image)
+        assertEquals(cart.mapping,Mapping.ExLoROM)
+        assert(java.util.Arrays.equals(cart.rom,raw))
+        val m = new Machine(cart)
+        m.frame(false)
+        assert(m.cpu.stopped)
+        assertEquals(m.read(0xf00010),if size == 0x800000 then 192 else 128)
+        assertEquals(m.read(0x008020),128)
+        assertEquals(m.read(0x808020),0)
+        assertEquals(m.read(0xc00020),64)
+        assertEquals(m.read(0xff8020),127)
+        assertEquals(m.read(0x7d8020),if size == 0x800000 then 253 else 189)
+        m.write(0x7e8020,67)
+        assertEquals(m.read(0x7e8020),67)
+        assertEquals(cart.ramIndex(0x20,0x6000),-1)
 
   test("A valid raw header wins ties even with a convincing header in the second half"):
     val raw = fixture(Mapping.LoROM,0x40000)

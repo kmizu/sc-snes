@@ -66,7 +66,7 @@ Type 2 は **ファイル → ROMの並び順を指定して開く → Type 2** 
 ## 実装と互換性
 
 - `Cpu.scala` は 65C816 の命令、割り込み、ネイティブモードとエミュレーションモードを処理する。`Machine.scala` はバス、WRAM、DMA / HDMA、算術レジスタ、入力、走査線、NTSC / PAL の時間管理を担当する。
-- `Cartridge.scala` は LoROM / HiROM / ExHiROM をヘッダから推定する。最大 8 MiB、分割 ROM、512 バイトのコピーヘッダに対応。並び順は `RomLayout.scala` で復元する。ExHiROM は実ゲーム未検証。
+- `Cartridge.scala` は LoROM / HiROM / ExLoROM / ExHiROM をヘッダから推定する。最大 8 MiB、分割 ROM、512 バイトのコピーヘッダに対応。並び順は `RomLayout.scala` で復元する。ExLoROM と ExHiROM は実ゲーム未検証。
 - `Ppu.scala` は背景モード 0〜7、ウィンドウ、色演算、高解像度表示を処理する。走査線の途中で明るさや表示設定を変えると、その位置で描画を区切る。`PpuObjects.scala` は前の走査線でスプライトを選び、タイルを読み込む。実機のレジスタごとの遅延、インターレース、一部のオフセットや合成処理は近似。
 - `Spc.scala` と `Dsp.scala` は SPC700、タイマ、8 音の BRR、ADSR / GAIN、ノイズ、エコーを処理する。既定では自作の 64 バイトの IPL 互換プログラムを使う。起動 ROM を直接参照するソフト向けに、手元の 64 バイトの IPL を `%USERPROFILE%\.sc-snes\firmware\ipl.rom` に置くこともできる。S-DSP は 1 サンプルを 32 クロックに分けて実行し、音声補間には 4 点ガウス補間を使用。補間途中の 16 ビットのあふれと、エコーの 8 タップ FIR の丸めを再現。起動 ROM の内容を直接読むプログラム、厳密なチップ間同期や DSP タイミングに依存するソフトでは動作や音が異なる場合がある。
 - `SuperFx.scala` は GSU の命令、分岐遅延、キャッシュ、割り込み、2 / 4 / 8 bpp の描画を実装。メモリやキャッシュの待ち時間は近似。

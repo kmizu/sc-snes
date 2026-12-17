@@ -9,6 +9,8 @@ enum Mapping(val header: Int):
   case LoROM extends Mapping(0x7fc0)
   case HiROM extends Mapping(0xffc0)
   case ExHiROM extends Mapping(0x40ffc0)
+  case ExLoROM extends Mapping(0x407fc0)
+  def lowBanks: Boolean = this == LoROM || this == ExLoROM
 
 final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmwareDir: Option[Path],
     val turbo: Option[SufamiTurbo] = None, val bs: Option[BsMedia] = None, val gb: Option[GbMedia] = None):
@@ -106,6 +108,9 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
   def readRom(address: Int): Int =
     val linear = mapping match
       case Mapping.LoROM => (address >> 1 & 0x3f8000) | (address & 0x7fff)
+      case Mapping.ExLoROM =>
+        // A15 is omitted like LoROM. A23 selects the opposite 4 MiB half.
+        ((~address >> 1) & 0x400000) | ((address >> 1) & 0x3f8000) | (address & 0x7fff)
       case Mapping.HiROM => address & 0x3fffff
       case Mapping.ExHiROM => (address & 0x3fffff) | ((~address >> 1) & 0x400000)
     linearRom(linear)
@@ -115,9 +120,9 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
     if gb.nonEmpty then -1
     else if turbo.nonEmpty then turbo.get.ramIndex(bank,low)
     else if ram.isEmpty || seta || spc7110 || obc1 || sdd1 then -1
-    else if mapping == Mapping.LoROM && b >= 0x70 && low < 0x8000 then
+    else if mapping.lowBanks && b >= 0x70 && low < 0x8000 then
       ((b << 15) | low) & (ram.length - 1)
-    else if mapping != Mapping.LoROM && b >= 32 && b < 64 && low >= 0x6000 && low < 0x8000 then
+    else if !mapping.lowBanks && b >= 32 && b < 64 && low >= 0x6000 && low < 0x8000 then
       ((b << 13) | (low & 8191)) & (ram.length - 1)
     else -1
 
@@ -253,6 +258,11 @@ object Cartridge:
         case Mapping.LoROM => (mode & 1) == 0 && mode != 10 || mode == 3
         case Mapping.HiROM => mode == 1 || mode == 10 || mode == 5
         case Mapping.ExHiROM => mode == 5
+        case Mapping.ExLoROM => mode == 0 || mode == 2
+      if m == Mapping.ExLoROM then
+        // Avoid treating arbitrary data in large coprocessor ROMs as a header.
+        if !matching || (u(h+21) & 0xe0) != 0x20 || u(h+22) > 2 then return -100
+        if u(h+23) == 13 then s += 3
       if matching then s += 3
       if layout == Auto && order != Plain && (!matching || (u(h+21) & 0xe0) != 0x20) then return -100
       if m == Mapping.ExHiROM && mode == 5 then s += 5

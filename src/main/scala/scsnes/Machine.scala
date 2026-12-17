@@ -317,14 +317,16 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
         case _ => ()
     case _ => ()
 
+  private def blockedA(source: Int): Boolean =
+    val lo = source & 65535
+    (source & 0x400000) == 0 && (
+      (lo & 0xff00) == 0x2100 || (lo & 0xfe00) == 0x4000 || (lo & 0xffe0) == 0x4200 || (lo & 0xff80) == 0x4300)
+
   private def moveByte(c: Int, source: Int, offset: Int): Unit =
     if clockPorts then expansion.run(8)
     val port = 0x2100 | ((io(c+1)+offset) & 255)
-    // The DMA A bus cannot access B-bus registers or the DMA controls.
-    // In particular, a bank-wide copy must not advance VRAM via $2139/3A.
+    val blocked = blockedA(source)
     val lo = source & 65535
-    val blocked = (source & 0x400000) == 0 && (
-      (lo & 0xff00) == 0x2100 || (lo & 0xfe00) == 0x4000 || (lo & 0xffe0) == 0x4200 || (lo & 0xff80) == 0x4300)
     // WRAM's sequential port cannot run concurrently with its A-bus pins.
     val wramConflict = port == 0x2180 &&
       ((source >>> 17) == 0x3f || ((source & 0x400000) == 0 && lo < 8192))
@@ -398,11 +400,15 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       dmaStarted = false
       resume = true
 
-  private def table(c: Int): Int =
+  private def table(c: Int,consume: Boolean = true): Int =
     val a = word(c+8)
-    put(c+8,a+1)
-    waitClocks += 8
-    read((io(c+4) << 16) | a)
+    val source = (io(c+4) << 16) | a
+    if consume then put(c+8,a+1)
+    if clockPorts then expansion.run(8)
+    waitClocks += 4
+    if blockedA(source) then busValue = 0 else read(source)
+    waitClocks += 4
+    busValue
   private def horizontal(init: Boolean): Unit =
     val channels = hdma & io(0x20c)
     if channels == 0 then return
@@ -450,7 +456,9 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
             if done && (channels >> (n+1)) == 0 then put(c+5,low << 8)
             else put(c+5,low | (table(c) << 8))
           transfer(n) = !done
-        else waitClocks += 8
+        // Even when the line counter is still active the bus performs
+        // a read. A streaming cartridge observes it, but A2A stays put.
+        else table(c,consume=false)
       n += 1
     inDma = false
 

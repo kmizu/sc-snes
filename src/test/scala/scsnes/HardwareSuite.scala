@@ -1651,6 +1651,58 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(m.read(source),if direction == 0 then 66 else 0)
       assertEquals(m.read(0x4302),1)
   }
+  test("HDMA table reads cannot consume WRAM or controller ports in mirrored I/O banks") {
+    for bank <- Seq(0,0x3f,0x80,0xbf); address <- Seq(0x2180,0x4016,0x4201,0x4300); mode <- Seq(1,65) do
+      val m = new Machine(Cartridge.parse(rom()))
+      m.write(0x2182,1)
+      m.wram(0x100) = 1
+      m.pads(0) = 0x8000
+      m.write(0x4016,1)
+      m.write(0x4016,0)
+      Seq(mode,0x32,address&255,address>>8,bank,0xff,0xff,0x7e).zipWithIndex.foreach {
+        (v,i) => m.write(0x4300+i,v)
+      }
+      m.write(0x420c,1)
+      m.frame(false)
+      assertEquals(m.read(0x2180),1)
+      assertEquals(m.read(0x4016)&1,1)
+      assertEquals(m.read(0x4308) | (m.read(0x4309)<<8),address+(if mode == 1 then 1 else 2))
+      if mode == 65 then assertEquals(m.read(0x4305) | (m.read(0x4306)<<8),0)
+  }
+
+  test("HDMA fetches the table on a held line without incrementing its pointer") {
+    val m = board(0x20,3)
+    val port = 0x208000
+    Seq(0x1f,0,0).foreach(m.write(port,_))
+    for _ <- 0 until 70 do m.read(port)
+    // The streaming data port now returns 2,0,4,0,8. Consume count and
+    // data, discard 4, consume terminator, then leave 8 for the CPU.
+    Seq(0,0x32,0,0x80,0x20).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+    m.write(0x420c,1)
+    m.frame(false)
+    assertEquals(m.read(0x4308),3)
+    assertEquals(m.read(port),8)
+  }
+
+  test("HDMA cancels the overlapping general DMA channel but lets the next channel finish") {
+    val code = rom()
+    Array(0xa9,3,0x8d,0x0b,0x42,0xe6,1,0xdb).map(_.toByte).copyToArray(code)
+    val m = new Machine(Cartridge.parse(code))
+    Seq(1,0x3f,0).zipWithIndex.foreach((v,i) => m.write(0x200+i,v))
+    for n <- 0 to 1 do
+      Seq(0,0x32,0,2+n,0x7e,0,1).zipWithIndex.foreach((v,i) => m.write(0x4300+16*n+i,v))
+    m.write(0x420c,1)
+    m.frame(false)
+    def word(i: Int) = m.read(i) | (m.read(i+1)<<8)
+    val sent = word(0x4302)-0x200
+    assert(sent > 0 && sent < 256)
+    assertEquals(word(0x4305),256-sent)
+    assertEquals(word(0x4308),0x203)
+    assertEquals(word(0x4312),0x400)
+    assertEquals(word(0x4315),0)
+    assertEquals(m.read(1),1)
+  }
+
   test("HDMA direct and indirect tables run one-shot and repeating lines then terminate") {
     for indirect <- Seq(false,true) do
       val m = new Machine(Cartridge.parse(rom()))

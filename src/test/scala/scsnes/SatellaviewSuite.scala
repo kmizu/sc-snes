@@ -104,6 +104,64 @@ class SatellaviewSuite extends munit.FunSuite:
       finally r.close()
     }
 
+  test("SPR-BSA EEPROM identification, sequential read, programming, busy, protection and power cycle"):
+    temp { root =>
+      var r = new BsReceiver(root)
+      def pins(v: Int): Unit = r.write(0x2198,v)
+      def shift(n: Int,v: Int = 0): Int =
+        var reply = 0
+        for i <- (0 until n).reverse do
+          val input = 64 | (((v >> i) & 1) << 7)
+          pins(input)
+          pins(input+1)
+          pins(input+1)
+          reply = (reply << 1) | (r.read(0x2198) >> 7)
+        reply
+      def send(cmd: Int,data: Int = -1): Unit =
+        pins(0)
+        shift(9,cmd)
+        if data >= 0 then shift(16,data)
+        pins(0)
+      def read(addr: Int): Int =
+        pins(0)
+        r.run(100000)
+        assertEquals(shift(9,0x180+addr) & 1,0)
+        shift(16)
+      try
+        assertEquals(read(0),0x4242)
+        assertEquals(shift(16),0x5353)
+        assertEquals(shift(16),0x4141)
+        assertEquals(read(12),("BSA000000000".map(_.toInt).sum & 255)*257)
+        send(0x160,42)
+        assertEquals(read(32),65535)
+        send(0x130)
+        send(0x140,0)
+        assertEquals(read(0),0x4242)
+        send(0x160,0xabc1)
+        pins(64)
+        assertEquals(r.read(0x2198) & 128,0)
+        r.run(100000)
+        assertEquals(r.read(0x2198) & 128,128)
+        r.close()
+        r = new BsReceiver(root)
+        send(0x1e0)
+        assertEquals(read(32),0xabc1)
+        send(0x130)
+        send(0x1e0)
+        assertEquals(read(32),65535)
+        send(0x110,0x1234)
+        assertEquals(read(63),0x1234)
+        assertEquals(shift(16),0x4242)
+        send(0x100)
+        send(0x120)
+        assertEquals(read(32),0x1234)
+        send(0x130)
+        send(0x120)
+        assertEquals(read(32),65535)
+        assertEquals(read(0),0x4242)
+      finally r.close()
+    }
+
   private def code(bytes: Array[Byte],at: Int,data: Int*): Unit =
     data.iterator.map(_.toByte).copyToArray(bytes,at)
   private def bios: Array[Byte] =

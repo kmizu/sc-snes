@@ -8,6 +8,7 @@ import scala.util.control.NonFatal
 /** Offline receiver. Each stream has a status FIFO and a data FIFO.
   * The BIOS can drain several status bytes before reading any payload. */
 private[scsnes] final class BsReceiver(directory: Path,clock: Clock = Clock.systemDefaultZone()):
+  private val eeprom = new BsEeprom(directory)
   private val registers = new Array[Int](6)
   registers(3) = 0x80
   private val radio = new SoundLink(directory.resolve("soundlink.wav"))
@@ -131,6 +132,7 @@ private[scsnes] final class BsReceiver(directory: Path,clock: Clock = Clock.syst
       case _ => 0
 
   def run(clocks: Int): Unit =
+    eeprom.run(clocks)
     streams(0).run(clocks)
     streams(1).run(clocks)
   def read(port: Int): Int =
@@ -139,13 +141,14 @@ private[scsnes] final class BsReceiver(directory: Path,clock: Clock = Clock.syst
     else port match
       case 0x2195 => 0
       case 0x2196 => 0x10
-      case 0x2198 => registers(4) | 128
+      case 0x2198 => eeprom.read
       case 0x2199 => (registers(5) & 127) | serialIn
       case _ => registers(i-12)
   def write(port: Int,value: Int): Unit =
     val i = port-0x2188
     if i < 12 then streams(i/6).write(i%6,value)
     else
+      if port == 0x2198 then eeprom.write(value)
       if port == 0x2199 then serial(value)
       if port == 0x2194 && (value & 1) == 0 then resetSerial()
       registers(i-12) = if port == 0x2194 then value & 15 else value

@@ -78,4 +78,25 @@ object AudioChecks:
         reached = screen.contains("verify ipl rom")
         require(!screen.contains("failed") || reached,"spc_smp failed before verify IPL ROM")
     require(reached,"spc_smp did not reach verify IPL ROM")
-    println(s"blargg spc_smp bounded check reached verify IPL ROM after $frame frames")
+    println(s"blargg spc_smp original reached verify IPL ROM after $frame frames (not a full pass)")
+
+    // This pinned image is a test runner followed by independent 4 KiB
+    // cases. Keep the original run above and run a separately labelled
+    // selection without the firmware identity check. No test code or
+    // expected result is changed, and no file is written.
+    val file = Path.of("target/rom-tests/spc/spc_smp.sfc")
+    val image = java.nio.file.Files.readAllBytes(file)
+    val cases = (0x8000 until 0x1b000 by 0x1000).map { offset =>
+      new String(image,offset,64,java.nio.charset.StandardCharsets.US_ASCII).takeWhile(_ != 0).trim
+    }
+    require(cases.distinct.size == 19 && cases(10) == "CPU/verify IPL ROM")
+    require(cases.last == "Timers/timer0 vs other timers" && image(0x1b000) == 0)
+    val selected = cases.patch(10,Nil,1)
+    System.arraycopy(image,0x13000,image,0x12000,0x9000)
+    val subset = new Machine(Cartridge.parse(image))
+    for _ <- 1 to 5500 do subset.frame(false)
+    val output = text(subset,0x600,0xc00)
+    for name <- selected do require(output.contains(name),s"missing spc_smp case $name")
+    require(!output.contains(cases(10)) && !output.contains("Failed") &&
+      output.contains("PASSED TESTS") && subset.apu.output(3) == 1,output)
+    println("blargg spc_smp subset: 18 cases passed including wrap-around and random timers, IPL identity excluded")

@@ -124,7 +124,7 @@ sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設�
 | [gilyon/snes-tests v1.4](https://github.com/gilyon/snes-tests/releases/tag/v1.4) | 65C816 full 1,610 件、basic 1,107 件、SPC700 1,368 件が各 ROM の最終番号で Success。basic は full と重複。クロック精度の試験は含まない |
 | GothicVania v1.0.0 | タイトルから Start でプレイ画面に進み、PCM 出力あり |
 | Space Rescue Squad Game Jam Demo v1.1 | ZIP から直接起動し、ステージで移動・ジャンプ入力。PCM 出力あり |
-| [SPC700 と S-DSP](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) | PeterLemon 7 本で 81 命令コード、blargg 3 本でタイマー、メモリのアクセス時点、S-DSP の再生中の BRR 書き換えや各レジスタのタイミングを検査。2010 年の診断 ROM 12 本でポートからの命令実行、RAM の保護、タイマーの速度と停止を検査。`spc_smp` は IPL 照合までの進行を検査 |
+| [SPC700 と S-DSP](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) | PeterLemon 7 本で 81 命令コード、blargg 3 本でタイマー、メモリのアクセス時点、S-DSP の再生中の BRR 書き換えや各レジスタのタイミングを検査。2010 年の診断 ROM 12 本でポートからの命令実行、RAM の保護、タイマーの速度と停止を検査。`spc_smp` は元の ROM の IPL 照合までの進行と、IPL 照合を除く 18 項目の合格を別々に検査 |
 | [CPU・IRQ・NMI・HDMA](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100/KungFuFurby-test-ROMs) | 13 本でスタック転送、割り込みの発生・解除、発生時のバス読み出し、タイマー設定変更、HDMA の初期化・同期・通常 DMA との競合を検査。IRQ と NMI のカウンタ記録を各 4,096 バイト照合 |
 | [NESER](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) | 41 本で HDMA による解像度切替、色演算・輝度、Mode 7、スプライト、タイル単位のスクロールを検査。スクロールは起動状態とテスト側で BG3VOFS を 0 に設定した状態を比較 |
 | [BS Demo Memory Pack](https://github.com/Krokodyl/bsdemo-mpack/tree/0ff55cce8f0ca0807bad3911b7fbf9d0dc84f9fe) | BIOS を使わずに `.bs` を起動し、コントローラで時刻を表示。2 月 29 日から 3 月 1 日への切り替わりを検査 |

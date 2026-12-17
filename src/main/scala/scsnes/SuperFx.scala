@@ -17,7 +17,20 @@ final class SuperFx(cart: Cartridge) extends Expansion:
   private def requestRom(): Unit =
     romTicks = 6-speed
     sfr |= 64
-  private def advanceRom(ticks: Int): Unit =
+  private var ramTicks, ramAddress, ramData = 0
+  private var highPending = false
+  private def advancePorts(ticks: Int): Unit =
+    if ramTicks > 0 && (mode & 8) != 0 then
+      ramTicks -= ticks
+      if ramTicks <= 0 then
+        ramWrite(ramAddress,ramData)
+        if highPending then
+          highPending = false
+          ramAddress ^= 1
+          ramData >>= 8
+          ramTicks += 6-speed
+          if ramTicks <= 0 then ramWrite(ramAddress,ramData)
+        ramTicks = math.max(0,ramTicks)
     if romTicks > 0 && (mode & 16) != 0 then
       romTicks = math.max(0,romTicks-ticks)
       if romTicks == 0 then
@@ -96,16 +109,16 @@ final class SuperFx(cart: Cartridge) extends Expansion:
         case 8 => screen = v << 10
         case 9 => speed = v & 1
         case 10 => mode = v
-        case 12 => rambr = v & 1
         case _ => ()
 
+  private def accessesRam(op: Int): Boolean =
+    (op >= 0x30 && op <= 0x3b) || (op >= 0x40 && op <= 0x4b) ||
+      op == 0x90 || (((op >= 0xa0 && op <= 0xaf) || op >= 0xf0) && has(0x300))
   // Account for operands and the next pipeline byte before advancing R15.
   // A line filled by one byte is a hit for subsequent bytes of this instruction.
   private def fetchCost(op: Int): Int =
     val short = op >= 0xa0 && op <= 0xaf
-    val dataRam = (op >= 0x30 && op <= 0x3b) || (op >= 0x40 && op <= 0x4b) ||
-      op == 0x90 || ((short || op >= 0xf0) && has(0x300))
-    if dataRam && (mode & 8) == 0 then return -1
+    if accessesRam(op) && (mode & 8) == 0 then return -1
     val count = if op >= 0xf0 then 3 else if short || (op >= 5 && op < 16) then 2 else 1
     val granted = (mode & (if pbr < 96 then 16 else 8)) != 0
     var filled = -1
@@ -157,9 +170,10 @@ final class SuperFx(cart: Cartridge) extends Expansion:
   private def store(a: Int,v: Int,single: Boolean): Unit =
     last = a
     val address = (rambr << 16) | a
-    ramWrite(address,v)
-    if !single then ramWrite(address ^ 1,v >> 8)
-    budget -= 4
+    ramAddress = address
+    ramData = v
+    highPending = !single
+    ramTicks = 6-speed
   private def setColor(v: Int): Unit =
     val high = if (options & 8) != 0 then color & 240 else v & 240
     color = high | ((if (options & 4) != 0 then v >> 4 else v) & 15)
@@ -191,31 +205,41 @@ final class SuperFx(cart: Cartridge) extends Expansion:
 
   def run(clocks: Int): Unit =
     if !has(32) then
-      advanceRom(clocks)
+      advancePorts(clocks)
       return
     var remaining = clocks
     budget += clocks
     while budget > 0 && has(32) do
+      // A word store cannot issue its second byte until the first leaves the port.
+      if highPending then
+        val stall = if (mode & 8) == 0 then remaining else math.min(remaining,ramTicks)
+        advancePorts(stall)
+        remaining -= stall
+        budget -= stall
+        if remaining == 0 then return
       val op = pipe
       val cost = fetchCost(op)
       if cost < 0 then
-        advanceRom(remaining)
+        advancePorts(remaining)
         budget = 0
         return
       // Credit from prior slices has already advanced the independent ROM port.
       if budget < cost then
-        advanceRom(remaining)
+        advancePorts(remaining)
         return
       val unused = math.min(remaining,budget-cost)
-      advanceRom(remaining-unused)
+      advancePorts(remaining-unused)
       remaining = unused
       val sync = op == 0xef || (op == 0xdf && (sfr & 0x300) != 0x200)
-      if sync && romTicks > 0 then
-        val wait = math.min(romTicks,remaining)
-        advanceRom(wait)
+      val syncRam = accessesRam(op) || (op == 0xdf && (sfr & 0x300) == 0x200)
+      val pending = if sync then romTicks else if syncRam then ramTicks else 0
+      if pending > 0 then
+        val wait = math.min(pending,remaining)
+        advancePorts(wait)
         remaining -= wait
         budget -= wait
-        if romTicks > 0 then
+        if (sync && romTicks > 0) || (syncRam && ramTicks > 0) then
+          advancePorts(remaining)
           budget = cost
           return
       budget -= cost
@@ -223,7 +247,7 @@ final class SuperFx(cart: Cartridge) extends Expansion:
       jumped = false
       execute(op)
       if !jumped then r(15) = (r(15)+1) & 65535
-    advanceRom(remaining)
+    advancePorts(remaining)
     if !has(32) then budget = 0
 
   private def execute(op: Int): Unit =

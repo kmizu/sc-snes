@@ -1021,6 +1021,68 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(0x3000),0x55)
   }
 
+  test("Super FX STW commits odd-address bytes separately and LDW waits for both") {
+    for speed <- 0 to 1; split <- Seq(false,true) do
+      val m = board(0x20,0x13)
+      Seq(0x31,0x12,0x41,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
+      m.write(0x3000,0x34)
+      m.write(0x3001,0x12)
+      m.write(0x3002,1)
+      m.write(0x3039,speed)
+      m.write(0x303a,8)
+      m.write(0x301f,0)
+      def run(n: Int): Unit =
+        if split then for _ <- 0 until n do m.expansion.run(1)
+        else m.expansion.run(n)
+      val delay = 6-speed
+      run(2*(2-speed)+delay-1)
+      assertEquals(m.read(0x700001),0)
+      run(1)
+      assertEquals(m.read(0x700001),0x34)
+      run(delay-1)
+      assertEquals(m.read(0x700000),0)
+      assertEquals(m.read(0x3004),0)
+      run(1)
+      assertEquals(m.read(0x700000),0x12)
+      assertEquals(m.read(0x3004) | (m.read(0x3005)<<8),0x1234)
+  }
+
+  test("Super FX buffered STB finishes after STOP and overlaps an independent INC") {
+    val m = board(0x20,0x13)
+    Seq(0x3d,0x31,0xd2,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
+    m.write(0x3000,0x56)
+    m.write(0x303a,8)
+    m.write(0x301f,0)
+    m.expansion.run(11)
+    assert(m.expansion.irq)
+    assertEquals(m.read(0x3004),1)
+    assertEquals(m.read(0x700000),0)
+    m.expansion.run(1)
+    assertEquals(m.read(0x700000),0x56)
+  }
+
+  test("Super FX consecutive STB writes survive RAM ownership changes without overwriting the port") {
+    val m = board(0x20,0x13)
+    Seq(0x3d,0x31,0x3d,0x32,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
+    m.write(0x3000,0x5a)
+    m.write(0x3004,2)
+    m.write(0x303c,1)
+    assertEquals(m.read(0x303c),0)
+    m.write(0x303a,8)
+    m.write(0x301f,0)
+    m.expansion.run(8)
+    m.write(0x303a,0)
+    m.expansion.run(80)
+    assertEquals(m.read(0x700000),0)
+    m.write(0x303a,8)
+    m.expansion.run(4)
+    assertEquals(m.read(0x700000),0x5a)
+    m.expansion.run(5)
+    assertEquals(m.read(0x700002),0)
+    m.expansion.run(1)
+    assertEquals(m.read(0x700002),0x5a)
+  }
+
   test("Super FX cached LDW waits for RAM access without requiring ROM") {
     val m = board(0x20,0x13)
     m.write(0x700000,0x34)

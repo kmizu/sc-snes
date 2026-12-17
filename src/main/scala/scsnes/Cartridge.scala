@@ -18,6 +18,7 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
   val pal = (region >= 2 && region <= 12) || region == 17
   val chip = rom(h + 22) & 255
   val fast = (rom(h + 21) & 16) != 0
+  val cx4 = chip == 0xf3 && mapping == Mapping.LoROM
   val spc7110 = mapping == Mapping.HiROM && (rom(h+21) & 15) == 10 && (chip == 0xf5 || chip == 0xf9)
   val epson = Option.when(spc7110 && chip == 0xf9)(new EpsonRtc())
   val rtc = Option.when(chip == 0x55)(new Srtc())
@@ -29,9 +30,10 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
   val dsp2 = chip == 5 && (rom(h+21) & 255) == 0x20
   val dsp1 = (chip == 3 && (rom(h+21) & 255) != 0x30) ||
     (chip == 5 && (rom(h+21) & 255) != 0x20 && rom(h+26) != 0xb2.toByte)
-  val supported = chip <= 2 || spc7110 || rtc.nonEmpty || obc1 || sdd1 || superFx || sa1 || dsp1 || dsp2
+  val supported = chip <= 2 || cx4 || spc7110 || rtc.nonEmpty || obc1 || sdd1 || superFx || sa1 || dsp1 || dsp2
   val hardware =
-    if epson.nonEmpty then "SPC7110 + RTC-4513"
+    if cx4 then "CX4"
+    else if epson.nonEmpty then "SPC7110 + RTC-4513"
     else if spc7110 then "SPC7110"
     else if rtc.nonEmpty then "S-RTC"
     else if obc1 then "OBC1"

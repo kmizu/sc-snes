@@ -16,7 +16,8 @@ final class Machine(val cart: Cartridge) extends Bus:
   val apu = new Spc
   val cpu = new Cpu(this)
   val expansion: Expansion =
-    if cart.spc7110 then new Spc7110(cart)
+    if cart.cx4 then new Cx4(cart)
+    else if cart.spc7110 then new Spc7110(cart)
     else if cart.obc1 then new Obc1(cart)
     else if cart.sdd1 then new Sdd1(cart)
     else if cart.superFx then new SuperFx(cart)

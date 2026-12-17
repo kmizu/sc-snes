@@ -50,10 +50,11 @@ Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスー�
 - `Sa1.scala` はメイン CPU と別に 65C816 を動かす。共有メモリ、割り込み、タイマ、算術演算、ビット読み出し、DMA、キャラクタ変換を実装。バス競合と転送時間の精度には制限がある。
 - `Dsp1.scala` は DSP-1 の乗算・三角関数・座標変換・投影などをコマンド単位で実装。固定小数点の演算やテーブルを数式で近似しており、描画位置に差が出る場合がある。
 - `Sdd1.scala` は S-DD1 の ROM ページ切り替えと固定アドレス DMA 中のデータ展開を実装。`Obc1.scala` は OBC1 のスプライト用 SRAM と属性ビットの合成を処理する。
+- `Hg51b.scala` と `Cx4.scala` は CX4 の 24 ビット CPU、48 ビット積、キャッシュ、DMA、割り込みを実装。ゲーム ROM 内の命令を実行する。内部の演算テーブルは数式から生成する。
 - `Spc7110.scala` と `Spc7110Decoder.scala` は SPC7110 のデータ ROM、ページ切替、乗除算、3 モードの展開、行の読み飛ばしと DMA を実装。RTC-4513 搭載基板では `EpsonRtc.scala` がカレンダーと時刻を処理する。保存先はセーブと同じフォルダの `.rtc` ファイル。
 - `Srtc.scala` は S-RTC の日時設定と読み取りに対応。ゲームが設定した時刻と PC のローカル時刻との差を、セーブと同じフォルダの `.rtc` ファイルに保存する。
 - `Dsp2.scala` は DSP-2 のタイル変換、透過合成、反転、乗算、拡大縮小を実装。拡大縮小は近似。加減算、乗算のハードウェア固有の不具合には未対応。
-- 特殊チップはすべて試験対応で、搭載する市販ソフトは未検証。CX4、DSP-3 / 4、ST010 / 011 / 018 などは未対応。未対応と判定したカートリッジは起動前に警告する。[機能別の検証範囲と残る制限](COMPATIBILITY.md)を参照。
+- 特殊チップはすべて試験対応で、搭載する市販ソフトは未検証。DSP-3 / 4、ST010 / 011 / 018 などは未対応。未対応と判定したカートリッジは起動前に警告する。[機能別の検証範囲と残る制限](COMPATIBILITY.md)を参照。
 
 ## ビルドと検証
 
@@ -104,4 +105,4 @@ sbt "Test / runMain scsnes.RestoreHarid Romancing-Sa-Ga3.sfc imported.srm restor
 
 ## English quick start
 
-Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. Press Enter to start, Shift for Select, arrows to move, Z/X for B/A, A/S for Y/X, and Q/W for L/R. Space pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1, DSP-1, DSP-2, S-DD1, OBC1, SPC7110, RTC-4513 and S-RTC support is experimental. See COMPATIBILITY.md for test coverage. Timing, graphics and sound are approximate. No games are included.
+Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. Press Enter to start, Shift for Select, arrows to move, Z/X for B/A, A/S for Y/X, and Q/W for L/R. Space pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1, DSP-1, DSP-2, S-DD1, OBC1, CX4, SPC7110, RTC-4513 and S-RTC support is experimental. See COMPATIBILITY.md for test coverage. Timing, graphics and sound are approximate. No games are included.

@@ -10,7 +10,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
   reg(0) = 32
   reg(0x28) = 255
   for i <- 0 to 3 do reg(0x20+i) = i
-  private var budget, hostFlags, flags, h, v, hLatch, vLatch, bitPos, row = 0
+  private var cpuWait, hostFlags, flags, h, v, hLatch, vLatch, bitPos, row = 0
   private var accumulator = 0L
   private var overflow, converting, nmiSent = false
   // Host bus occupancy is recorded in master clocks and carried across
@@ -164,7 +164,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
         if (value & 32) != 0 then dmaLeft = 0
         if (prior & 32) > (value & 32) then
           cpu.reset()
-          budget = 0
+          cpuWait = 0
           nmiSent = false
         flags |= value & 144
       case 2 => hostFlags &= ~(value & 160)
@@ -220,7 +220,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     dmaWait = 0
     if dmaLeft == 0 then flags |= 32
 
-  private def transferByte(elapsed: Int): Unit =
+  private def transferByte(elapsed: Int,available: Int): Int =
     if dmaWait == 0 then
       val internal = iramBusy > elapsed
       val external = bwBusy > elapsed
@@ -228,8 +228,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
         case 0 => if internal then 6 else if romBusy > elapsed then 4 else 2
         case 4 => if external then 8 else 4
         case _ => if external then 8 else if internal then 6 else 4
-    val used = math.min(dmaWait,budget)
-    budget -= used
+    val used = math.min(dmaWait,available)
     dmaWait -= used
     if dmaWait == 0 then
       dmaRoute match
@@ -242,6 +241,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
       dmaDest = (dmaDest+1) & 0xffffff
       dmaLeft -= 1
       if dmaLeft == 0 then flags |= 32
+    used
 
   private def depth = 8 >> math.min(2,reg(49) & 3)
   // Type 1: a tile boundary refills I-RAM. Later reads use the staged planes.
@@ -323,18 +323,30 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
   private def execute(clocks: Int): Unit =
     if (reg(0) & 32) != 0 then return
     timer(clocks)
-    budget += clocks
-    while budget > 0 do
-      if dmaLeft > 0 then transferByte(clocks-budget)
-      else if (reg(0) & 64) != 0 then budget = 0
-      else stepCpu()
+    var left = clocks
+    while left > 0 do
+      // DPrio only selects concurrent execution for BW-RAM <-> I-RAM.
+      // A store that starts DMA must finish before the first transfer.
+      val active = dmaLeft > 0
+      val parallel = (dmaRoute == 1 || dmaRoute == 6) && (reg(48) & 64) == 0
+      if cpuWait == 0 && (reg(0) & 64) == 0 && (!active || parallel) then
+        stepCpu()
+        overlap = active && parallel
+      val span = if cpuWait > 0 then math.min(left,cpuWait) else left
+      val used =
+        if dmaLeft > 0 && (cpuWait == 0 || overlap) then transferByte(clocks-left,span)
+        else span
+      if cpuWait > 0 then cpuWait -= used
+      left -= used
+
+  private var overlap = false
 
   private def stepCpu(): Unit =
     if enabled(16) && !nmiSent then
       cpu.nmi = true
       nmiSent = true
     cpu.irq = enabled(224)
-    if cpu.stopped || (cpu.waiting && !cpu.nmi && !cpu.irq) then budget = 0
+    if cpu.stopped || (cpu.waiting && !cpu.nmi && !cpu.irq) then cpuWait = 0
     else
       stalls = 0
       val before = cpu.pc
@@ -342,4 +354,4 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
       val cycles = cpu.step()
       // Non-sequential ROM fetches discard the second prefetched byte.
       if inRom && romBusy == 0 && ((cpu.pc-before) & 65535) > 4 then stalls += 2
-      budget -= cycles*2 + stalls
+      cpuWait = cycles*2 + stalls

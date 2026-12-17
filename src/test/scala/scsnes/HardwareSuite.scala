@@ -457,6 +457,59 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(s.read(0x230c),0x32)
   }
 
+  test("SA-1 code can start DMA, wait for its interrupt and forward the final byte") {
+    val bytes = rom()
+    bytes(0x7fd5) = 0x23
+    bytes(0x7fd6) = 0x35
+    // STA $2236 / WAI / LDA $3007 / STA $2209 / STP
+    Seq(0x8d,0x36,0x22,0xcb,0xad,7,0x30,0x8d,9,0x22,0xdb).zipWithIndex.foreach {
+      (op,i) => bytes(i) = op.toByte
+    }
+    val m = new Machine(Cartridge.parse(bytes))
+    val s = m.expansion.asInstanceOf[Sa1]
+    m.write(0x2204,0x80)
+    m.write(0x2200,0)
+    s.write(0x2227,128)
+    s.write(0x400007,0x0d)
+    s.write(0x220a,32)
+    s.write(0x2230,0x81)
+    s.write(0x2238,8)
+    s.run(39)
+    assert(s.cpu.waiting)
+    assertEquals(s.read(7),0)
+    s.run(1)
+    assertEquals(s.read(7),13)
+    s.run(64)
+    assert(s.cpu.stopped)
+    assertEquals(m.read(0x2300) & 15,13)
+  }
+
+  test("SA-1 DPrio overlaps ROM execution only for CPU-priority RAM transfers") {
+    for route <- Seq(0,1,4,6); priority <- Seq(0,64); split <- Seq(false,true) do
+      val m = board(0x23,0x35)
+      val s = m.expansion.asInstanceOf[Sa1]
+      m.write(0x2204,0x80)
+      m.write(0x2200,0)
+      s.write(0x2230,128 | priority | route)
+      s.write(0x2238,8)
+      s.write(if (route & 4) == 0 then 0x2236 else 0x2237,0)
+      val duration = if route == 0 then 16 else 32
+      def advance(n: Int): Unit =
+        if split then for _ <- 0 until n do s.run(1)
+        else s.run(n)
+      advance(4)
+      val overlap = priority == 0 && (route == 1 || route == 6)
+      assertEquals(s.cpu.pc,if overlap then 0x8001 else 0x8000)
+      advance(duration-5)
+      assertEquals(s.read(0x2301) & 32,0)
+      advance(1)
+      assertEquals(s.read(0x2301) & 32,32)
+      if !overlap then
+        assertEquals(s.cpu.pc,0x8000)
+        advance(1)
+        assertEquals(s.cpu.pc,0x8001)
+  }
+
   test("SA-1 ROM DMA advances on host bus cycles and waits for shared RAM") {
     for external <- Seq(false,true) do
       val m = board(0x23,0x35)

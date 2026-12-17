@@ -185,7 +185,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
           converting = true
           hostFlags |= 32
         else if (ctrl & 160) == 128 && (i == 55) == ((ctrl & 4) != 0) then dma()
-      case 71 | 79 if (reg(48) & 176) == 160 => convertLine(i-7)
+      case 71 | 79 if (reg(48) & 176) == 160 => convertLine()
       case 80 =>
         if (value & 2) != 0 then
           accumulator = 0L
@@ -274,7 +274,10 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
         y += 1
     iram((dest+index) & 2047)
   // Type 2: BRF receives alternating groups of eight unpacked pixels.
-  private def convertLine(start: Int): Unit =
+  private def convertLine(): Unit =
+    // Either terminal write clocks the converter. Its row counter selects
+    // which eight pixels are sampled, independent of the triggering address.
+    val start = 0x40 + (row & 1)*8
     val d = depth
     val base = (word(53) & ~(16*d-1)) + (row/8)*8*d + (row & 7)*2
     var plane = 0

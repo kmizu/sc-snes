@@ -653,6 +653,77 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(0x4000ff),0xd2)
   }
 
+  test("SA-1 type 2 alternates BRF halves by row even when the same terminal register triggers twice") {
+    val m = board(0x23,0x35)
+    val s = m.expansion.asInstanceOf[Sa1]
+    s.write(0x2231,2)
+    for i <- 0 until 16 do s.write(0x2240+i,if i < 8 then 1 else 2)
+    s.write(0x2230,0xa0)
+    m.write(0x2247,3) // BRF is private to the SA-1.
+    assertEquals(m.read(0x3000),0)
+    s.write(0x2247,1)
+    s.write(0x2247,0)
+    s.write(0x224f,2)
+    assertEquals((0 until 6).map(i => m.read(0x3000+i)).toList,List(255,0,0,255,254,0))
+    s.write(0x2230,0)
+    s.write(0x2230,0xa0)
+    s.write(0x224f,0)
+    assertEquals(m.read(0x3000),254)
+    assertEquals(m.read(0x3001),0)
+  }
+
+  test("SA-1 code feeds a 16-pixel ramp to BRF and signals the host after both rows") {
+    val bytes = rom()
+    bytes(0x7fd5) = 0x23
+    bytes(0x7fd6) = 0x35
+    // Enable CC2 at 4 bpp, write X to BRF[X], then send message 5.
+    Seq(0xa9,1,0x8d,0x31,0x22,0xa9,0xa0,0x8d,0x30,0x22,
+      0xa2,0,0x8a,0x9d,0x40,0x22,0xe8,0xe0,16,0xd0,0xf7,
+      0xa9,5,0x8d,9,0x22,0xdb).zipWithIndex.foreach((v,i) => bytes(i) = v.toByte)
+    for chunk <- Seq(1,8,1024) do
+      val m = new Machine(Cartridge.parse(bytes))
+      val s = m.expansion.asInstanceOf[Sa1]
+      m.write(0x2204,0x80)
+      m.write(0x2200,0)
+      for _ <- 0 until 1024/chunk do s.run(chunk)
+      assert(s.cpu.stopped)
+      assertEquals(m.read(0x2300)&15,5)
+      assertEquals((0 until 4).map(i => m.read(0x3000+i)).toList,List(0x55,0x33,0x55,0x33))
+      assertEquals((0 until 4).map(i => m.read(0x3010+i)).toList,List(0x0f,0,0x0f,0xff))
+  }
+
+  test("SA-1 type 2 converts two tiles into aligned I-RAM and host DMA sends all planes to VRAM") {
+    for (depth,mode) <- Seq((2,2),(4,1),(8,0)) do
+      val m = board(0x23,0x35)
+      val s = m.expansion.asInstanceOf[Sa1]
+      val size = 16*depth
+      val base = 2048-size
+      s.write(0x2230,0xa0)
+      s.write(0x2231,mode)
+      s.write(0x2235,255)
+      s.write(0x2236,7)
+      def pixel(y: Int,x: Int) = (y*73+x*39+17) & 255
+      for y <- 0 until 16; x <- 0 until 8 do
+        s.write(0x2240+(y%2)*8+x,pixel(y,x))
+      m.write(0x2115,128)
+      m.write(0x2116,0)
+      m.write(0x2117,0)
+      Seq(1,0x18,base&255,0x30+(base>>8),0,size,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.write(0x420b,1)
+      // Reconstruct individual pixels from the SNES tile layout.
+      for y <- 0 until 16; x <- 0 until 8 do
+        var actual = 0
+        for plane <- 0 until depth do
+          val word = m.ppu.vram((y/8)*4*depth+(plane/2)*8+y%8)
+          actual |= ((word >> (7-x+8*(plane%2))) & 1) << plane
+        assertEquals(actual,pixel(y,x) & ((1<<depth)-1),s"depth=$depth x=$x y=$y")
+      val second = m.read(0x3000+base+2)
+      for x <- 0 until 8 do s.write(0x2240+x,1)
+      assertEquals(m.read(0x3000+base),255)
+      assertEquals(m.read(0x3000+base+1),0)
+      assertEquals(m.read(0x3000+base+2),second)
+  }
+
   test("SA-1 type 1 DMA snapshots a full planar tile at each tile boundary") {
     for (d,mode) <- Seq((2,2),(4,1),(8,0)) do
       val m = board(0x23,0x35)

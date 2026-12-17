@@ -60,6 +60,13 @@ final class Cpu(bus: Bus):
   private def store(addr: Int, v: Int, mask: Int): Unit =
     wr(addr, v)
     if mask == 65535 then wr(addr+1, v >> 8)
+  // Unlike a normal store, the low byte commits last on a memory ALU cycle.
+  private def writeModified(at: Int,v: Int,mask: Int): Unit =
+    bus.idle()
+    if mask == 65535 then
+      cycles += 2
+      wr(at+1,v >> 8)
+    wr(at,v)
   private def stack(v: Int): Int = if emulation then 0x100 | (v & 255) else v & 65535
   private def push(v: Int): Unit =
     wr(s,v)
@@ -246,11 +253,9 @@ final class Cpu(bus: Bus):
       branch(has(f) == ((op & 32) != 0))
     else if (op & 7) == 6 && group != 4 && group != 5 then
       val at = address(mode-1,true)
+      if mode >= 16 then bus.idle()
       val v = modify(group,load(at,m),m)
-      if m == 65535 then
-        cycles += 2
-        wr(at+1,v >> 8)
-      wr(at,v)
+      writeModified(at,v,m)
     else op match
       case 0x00 | 0x02 =>
         next()
@@ -260,8 +265,7 @@ final class Cpu(bus: Bus):
         val at = address((mode & 15)+1,true)
         val v = load(at,m)
         flag(Z,(av & v) == 0)
-        if m == 65535 then cycles += 2
-        store(at, if mode < 16 then v | av else v & ~av,m)
+        writeModified(at,if mode < 16 then v | av else v & ~av,m)
       case 0x24 | 0x2c | 0x34 | 0x3c | 0x89 =>
         wide(m)
         val v = if op == 0x89 then imm(m) else load(address(mode+1,false),m)

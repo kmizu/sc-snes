@@ -213,6 +213,13 @@ final class Cpu(bus: Bus):
     val group = op >> 5
     val mode = op & 31
     cycles = timing(op)
+    // Stack internal cycles precede the accesses that HDMA may interrupt.
+    op match
+      case 0x08 | 0x0b | 0x48 | 0x4b | 0x5a | 0x8b | 0xda => bus.idle()
+      case 0x28 | 0x2b | 0x40 | 0x60 | 0x68 | 0x6b | 0x7a | 0xab | 0xfa =>
+        bus.idle()
+        bus.idle()
+      case _ => ()
     def setA(v: Int): Unit = a = (a & ~m) | nz(v,m)
     def wide(mask: Int): Unit = if mask == 65535 then cycles += 1
 
@@ -304,6 +311,7 @@ final class Cpu(bus: Bus):
       case 0xf4 => push16(abs())
       case 0x62 =>
         val rel = abs()
+        bus.idle()
         push16(pc + rel)
       case 0x1b => s = stack(a)
       case 0x3b => a = nz(s,65535)
@@ -360,7 +368,10 @@ final class Cpu(bus: Bus):
         if !emulation then
           pb = pop() << 16
           cycles += 1
-      case 0x60 => pc = (popW()+1) & 65535
+      case 0x60 =>
+        val saved = popW()
+        bus.idle()
+        pc = (saved+1) & 65535
       case 0x6b =>
         pc = (bankWord((s+1) & 65535)+1) & 65535
         pb = rd((s+3) & 65535) << 16

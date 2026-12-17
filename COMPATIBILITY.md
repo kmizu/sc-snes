@@ -23,7 +23,7 @@
 | OBC1 / S-RTC | スプライト属性の詰め込み、作業領域切替、時刻の読み書き、うるう日と再起動後の復元 | 実ゲーム、無効な日時、時計の発振誤差や PC の時刻変更 |
 | スーファミターボ | 合成 BIOS から 65C816 が A を起動して B を読み、両方の SRAM に書き込む。単独・結合・ZIP・入れ替え・同一タイトルのセーブ分離と EXE への 2 本指定 | 実 BIOS と市販ミニカセットの組み合わせは未検証。BIOS 単体の起動は対象外 |
 | サテラビュー / BS-X | 合成 BIOS とパック間の実行切替、MCC の 4 ページと上下バンク、512 KiB PSRAM、32 KiB SRAM、Type 1 フラッシュの識別・書き込み・消去・保存、LoROM / HiROM / SA-1 のデータパック、時刻と 2 系統の受信、キューあふれ、DMA、単体 EXE からの SRAM 保存 | 市販 BIOS・実ゲームは未検証。MCC の IRQ、Type 2 専用コマンド、書き込み時間、シリアル通信、サウンドリンク音声は未再現。受信間隔は近似 |
-| スーパーゲームボーイ | 公開診断 6 本と Tobu Tobu Girl の Plains 序盤を 65C816 と SM83 の両方で実行。ICD2 のパケット・4 行バッファ・4 人分の入力ポート、1P の 8 ボタン、MBC1 / 1M / 2 / 3 / 5、RTC と SRAM、LCD の表示位置、ステレオの分離、合成 BIOS と GB 起動 ROM、単体 EXE | 実 BIOS・市販ソフトは未検証。内蔵ホストは単色 4 階調で 1 人用。専用背景枠や色指定には対応しない。LCD 転送時間、実機の起動時刻、STOP、競合、音質には近似が残る。通信ケーブルや振動は未対応 |
+| スーパーゲームボーイ | 公開診断 6 本と Tobu Tobu Girl の Plains 序盤を 65C816 と SM83 の両方で実行。ICD2 のパケット・4 行バッファ・4 人分の入力ポート、4 人分の識別と入力、色指定、背景枠、楽譜転送、65C816 と SPC700 へのプログラム転送、MBC1 / 1M / 2 / 3 / 5、RTC と SRAM、LCD の表示位置、ステレオの分離、合成 BIOS と GB 起動 ROM、単体 EXE | 実 BIOS・市販ソフトは未検証。内蔵ホストのシステムメニュー、標準枠、OBJ_TRN、PAL_PRI などは未対応。LCD 転送時間、実機の起動時刻、STOP、競合、音質には近似が残る。通信ケーブルや振動は未対応 |
 | Windows 配布版 | 日英切替、ポーズ、コントローラ画面。Java が PATH にない状態で単体 EXE を起動、公開 ROM の指定起動と終了、展開先の削除 | 実機の画面・スピーカー・USB の確認は手動 |
 
 DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。
@@ -35,6 +35,12 @@ GB 側の起動 ROM がないときは、ヘッダの送信を模擬してから
 [SM83 の命令検査](src/test/scala/scsnes/Sm83Checks.scala) は [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83/tree/f9c30210245dd691661db39f5ace022c465ecc2f) の命令 500 種 × 1,000 件で、レジスタ・フラグ・PC・SP・IME、メモリの結果と M サイクルごとの読み書きの方向、アドレス、データを比較する。フラットな 64 KiB メモリでのテストで、STOP と HALT には休止中の 2 サイクルも含む。比較データは実機の測定値ではない。STOP からの復帰、EI 後の割り込み、RETI は別の連続実行テストで検査する。
 
 [スーパーゲームボーイの単体テスト](src/test/scala/scsnes/SgbSuite.scala) では独自の 65C816 プログラムが GB 側をリセットから解放し、ICD2 の $7800 から WRAM に 320 バイトずつ転送した後、垂直帰線期間に VRAM を更新する。SM83 のプログラムが読み取った入力はセーブデータで照合する。[公開診断の検査](src/test/scala/scsnes/SgbChecks.scala) では合格表示を目視した 256×224 の画面を基準にし、`mem_timing-2` と `dmg_sound` は診断 ROM 自身が RAM に書いた結果も検査する。音源 12 項目は CPU から観測できる振る舞いを検査する。アナログ波形の一致は検査しない。
+
+[内蔵ホスト](src/main/scala/scsnes/SgbHost.scala) は GB ヘッダの $0146 が $03、$014B が $33 の場合に SGB コマンドを処理する。[Pan Docs の転送仕様](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/SGB_VRAM_Transfer.md) に沿って ICD2 の LCD データから 4 KiB を復元する。実機で複数フレームかかる転送は次の LCD フレームでまとめて処理する。画像本体は 65C816 と DMA で BG3 に運び、色・属性・マスク・BG1 の枠は Scala 側でフィールド境界に反映する。実 BIOS の読み込み時はこの補助処理を使わない。
+
+[内蔵ホストのテスト](src/test/scala/scsnes/SgbHostSuite.scala) はパレット、複数パケットの領域指定、画面の静止と消去、タイルの上下左右反転、WRAM 転送と JUMP 後の NMI、SPC700 の転送プログラムを検査する。4 人用はポート 2 のマルチタップで検査する。SM83 が MLT_REQ を送り、各パッドの識別番号・方向・ボタンを SRAM に記録する。P15 の立ち上がりで次のパッドに移る挙動は [Pan Docs](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/SGB_Command_Multiplayer.md) と [入力テスト](https://github.com/CasualPokePlayer/test-roms/blob/sgb-mlt-test/src/intro.asm) を参照した。物理パッド 4 台の同時操作は未検証。
+
+[音源処理](src/main/scala/scsnes/SgbSound.scala) は [SOU_TRN と SOUND](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/SGB_Command_Sound.md) に対応する。転送された楽譜の再生には [N-SPC](https://sneslab.net/wiki/N-SPC_Engine) の命令の一部と自作のループ波形を使い、エミュレートした S-DSP の 8 音を駆動する。一部の変調やフェード、音色、効果音、エコー、音源プログラムへの制御の引き渡しは近似。公開ソフト 3 本の追加検査では Magic Screen の画面と移動後の描線、DMG vs. Super Game Boy の初期配色と効果音、SGB SOU_TRN demo の楽譜・音程変化・一時停止・別の曲への切替を確認する。実機の音声サンプルとの一致や全曲再生は検査しない。
 
 設計の参考にした資料は [Fullsnes の ICD2](https://problemkaputt.de/fullsnes.htm)、[Pan Docs の命令表](https://github.com/gbdev/pandocs/blob/master/src/CPU_Instruction_Set.md)、[SGB のコマンド送信](https://github.com/gbdev/pandocs/blob/master/src/SGB_Command_Packet.md)、[起動時の状態](https://github.com/gbdev/pandocs/blob/master/src/Power_Up_Sequence.md)、[音源の詳細](https://github.com/gbdev/pandocs/blob/master/src/Audio_details.md)、[SameBoy のヘッダ送信処理](https://github.com/LIJI32/SameBoy/blob/master/BootROMs/sgb_boot.asm)。ホスト側の内蔵プログラムと GB 側の処理は Scala 3 で実装し、市販ファームウェアを同梱しない。
 

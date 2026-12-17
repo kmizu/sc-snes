@@ -44,8 +44,74 @@ object SgbChecks:
     require(audible > 10000,s"Tobu Tobu Girl audio $audible")
     println("SGB Tobu Tobu Girl title, Plains, movement, scrolling and PCM verified")
 
+  private def enhancements(root: Path): Unit =
+    // Keep the tests independent of a user's external BIOS and SGB boot ROM.
+    def game(name: String) =
+      val cart = Cartridge.load(root.resolve(name+".gb"),root)
+      require(cart.gb.exists(g => g.enhanced && g.builtinHost))
+      new Machine(cart)
+    val sketch = game("magic")
+    val check = Map(
+      120 -> "14954820a0159fecb6ad1eee7f2e7e75089f05ae2ff23c2358e3f44fd762becc",
+      300 -> "2cf5ff10a4deecc113eab7c06f027144b5f55725f125f316ffcc505fe90c26a4",
+      360 -> "0e4ddbc09d87d0df525b52410786a9c3c557633cc5dd16d8c6b50c64c8996bda")
+    for f <- 1 to 360 do
+      sketch.pads(0) = if f >= 240 && f < 249 then Buttons.mask(3)
+        else if f >= 300 && f < 320 then Buttons.mask(7) else 0
+      sketch.frame(check.contains(f))
+      check.get(f).foreach { expected =>
+        val p = sketch.ppu
+        val actual = screen(p)
+        require(p.r(44) == 5 && (p.pixels(90*512+23) & 0xffffff) == 0xff0000,"Magic Screen border")
+        require(actual == expected,s"Magic Screen frame $f: $actual")
+      }
+    println("SGB Magic Screen border, title, drawing area and line verified")
+    val versus = game("dmg-vs-sgb")
+    var effect = false
+    for f <- 1 to 240 do
+      versus.pads(0) = if f >= 180 && f < 190 then Buttons.mask(8) else 0
+      versus.frame(f == 120 || f == 240)
+      if f == 120 then
+        require(screen(versus.ppu) == "65b6e14403a0f6df757bc740e137526ca6388b72186f091c412db577efafae04")
+      if f > 180 && (versus.apu.dsp.reg(0x4c) & 128) != 0 && peak(versus) > 256 then effect = true
+    require(screen(versus.ppu) == "9ab542f4279730eeb11525fce396951fcab3f22897c9d075c8a818cfc61c5607" && effect)
+    println("SGB DMG vs Super Game Boy palette and SOUND effect verified")
+
+    val music = game("sgb-music")
+    val first, second = scala.collection.mutable.Set.empty[Int]
+    var frames = 0
+    for f <- 1 to 620 do
+      music.pads(0) =
+        if (f >= 120 && f < 130) || (f >= 460 && f < 470) then Buttons.mask(8)
+        else if f >= 360 && f < 370 then Buttons.mask(0)
+        else if f >= 410 && f < 420 then Buttons.mask(7)
+        else 0
+      music.frame(false)
+      val level = peak(music)
+      val regs = music.apu.dsp.reg
+      val pitch = regs(2) | (regs(3) << 8)
+      if f == 100 then
+        require(music.apu.ram(0x2b00) == 0x1e && music.apu.ram(0x2b01) == 0x2b && level == 0)
+      if f > 380 && f < 450 then require(level == 0,s"music pause: $level")
+      if level > 512 && f > 120 && f < 360 then
+        frames += 1
+        first += pitch
+      if level > 512 && f > 460 then second += pitch
+    require(frames > 100 && first.size >= 3 && second.size >= 2 && first.intersect(second).isEmpty,
+      s"music: first=$first second=$second frames=$frames")
+    println("SGB SOU_TRN score, changing pitch, pause and second track verified")
+
+  private def peak(m: Machine): Int =
+    val d = m.apu.dsp
+    var i, max = 0
+    while i < d.samples*4 do
+      max = math.max(max,math.abs((d.pcm(i) & 255) | (d.pcm(i+1) << 8)))
+      i += 2
+    max
+
   def main(args: Array[String]): Unit =
     val root = Path.of("target/rom-tests/sgb")
+    enhancements(root)
     val tests = Seq(
       ("cpu_instrs-cpu_instrs",3300,"fa90dc359b282101182052852edb80f029d18da3975e736b92dbde5942b865b6"),
       ("instr_timing-instr_timing",300,"72e4155dd8cf196930b1c3f1034d6c7dcd4046cb9a7d9794b87974bab2515b0b"),

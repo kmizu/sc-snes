@@ -11,11 +11,12 @@ private[scsnes] object SuperGameBoy:
     def binary(path: Path,sizes: Int*): Array[Byte] =
       require(sizes.contains(Files.size(path).toInt),s"$path size")
       Files.readAllBytes(path)
-    val media = new GbMedia(bytes,second,Option.when(Files.isRegularFile(boot))(binary(boot,256)))
-    val bios = if Files.isRegularFile(firmware) then binary(firmware,0x40000,0x80000,0x100000) else SgbBios.image()
+    val internal = !Files.isRegularFile(firmware)
+    val media = new GbMedia(bytes,second,Option.when(Files.isRegularFile(boot))(binary(boot,256)),builtinHost=internal)
+    val bios = if internal then SgbBios.image(media.enhanced) else binary(firmware,0x40000,0x80000,0x100000)
     (bios,media)
 
-private[scsnes] final class SuperGameBoy(media: GbMedia,pal: Boolean) extends Expansion:
+private[scsnes] final class SuperGameBoy(media: GbMedia,pal: Boolean,hostApu: Spc = null,hostRam: Array[Byte] = null) extends Expansion:
   private val master = if pal then 21281370 else 21477272
   private val source = if media.second then 20971520 else master
   private val rates = Array(4,5,7,9)
@@ -25,6 +26,11 @@ private[scsnes] final class SuperGameBoy(media: GbMedia,pal: Boolean) extends Ex
   private var entry = 0L
   private var bridge = new Icd2
   var gb = new GameBoy(media,bridge)
+  def present(ppu: Ppu): Unit =
+    if bridge.host != null then bridge.host.present(ppu)
+  def audio(clocks: Int): Unit =
+    if bridge.host == null then hostApu.run(clocks)
+    else bridge.host.sound.run(clocks)
   def irq = false
   def readHost(addr: Int,dma: Boolean): Int =
     if (addr & 0x40e000) == 0x6000 then bridge.read(addr) else -1
@@ -33,6 +39,7 @@ private[scsnes] final class SuperGameBoy(media: GbMedia,pal: Boolean) extends Ex
       if (addr & 0x780f) == 0x6003 then
         if v >= 128 && control < 128 then
           bridge = new Icd2
+          if media.builtinHost && media.enhanced && hostApu != null then bridge.host = new SgbHost(new SgbSound(hostApu),hostRam)
           gb = new GameBoy(media,bridge)
           phase = 0
           block = if media.boot.isDefined then 6 else 0

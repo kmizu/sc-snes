@@ -78,11 +78,12 @@ class SgbSuite extends munit.FunSuite:
     for i <- 0 until 4 do
       b.write(0x6004+i,0x10*i+15-i)
       assertEquals(b.buttons & 15,15-i)
-      b.joy(16)
-      assertEquals(b.buttons & 15,i)
-      b.joy(48)
       b.joy(32)
       assertEquals(b.buttons & 15,15-i)
+      b.joy(48)
+      assertEquals(b.buttons & 15,15-i)
+      b.joy(16)
+      assertEquals(b.buttons & 15,i)
       b.joy(48)
     assertEquals(b.buttons & 15,15)
   }

@@ -2,15 +2,17 @@ package scsnes
 
 /** Bridge between the SGB CPU's LCD and JOYP pins and the SNES cartridge bus. */
 private[scsnes] final class Icd2:
+  var host: SgbHost = null
   private val rows = Array.ofDim[Int](4,320)
   private val pads = Array.fill(4)(255)
   private val packet, incoming = new Array[Int](16)
   private var ready = false
   private var bits = -1
-  private var active, row, selected, offset, player, players, polled = 0
+  private var active, row, selected, offset, player, players = 0
   private var select = 0x30
 
   def blank(): Unit =
+    if host != null then host.disabled()
     rows.foreach(java.util.Arrays.fill(_,0))
     active = 0
     row = 0
@@ -29,6 +31,7 @@ private[scsnes] final class Icd2:
       buf(p) = l
       buf(p+1) = h
       x += 8
+    if host != null then host.scanline(y,buf)
     if (y & 7) == 7 then
       active = (active+1) & 3
       row = if y == 143 then 136 else y+1
@@ -41,22 +44,22 @@ private[scsnes] final class Icd2:
     if (select & 16) == 0 then value &= pad
     if (select & 32) == 0 then value &= pad >> 4
     192 | select | value
+  def multiplayer(mode: Int): Unit =
+    players = if mode == 2 then 0 else mode
+    player &= players
   def joy(v: Int): Unit =
     val next = v & 48
+    // A rising P15 advances the pad ID, even without a direction read.
+    if (select & 32) == 0 && (next & 32) != 0 then player = (player+1) & players
     if next == 0 then
       bits = 0
-      polled = 0
       java.util.Arrays.fill(incoming,0)
-    else if next == 48 then
-      if polled == 48 then
-        player = (player+1) & players
-        polled = 0
-    else if select == 48 then
-      polled |= next
+    else if select == 48 && next != 48 then
       if bits == 128 then
         if next == 32 then
           incoming.copyToArray(packet)
           ready = true
+          if host != null then host.packet(packet,this)
         bits = -1
       else if bits >= 0 then
         if next == 16 then incoming(bits >> 3) |= 1 << (bits & 7)
@@ -95,8 +98,6 @@ private[scsnes] final class Icd2:
       selected = v & 3
       offset = 0
     case 0x6003 =>
-      players = (v >> 4) & 3
-      if players == 2 then players = 0
-      player &= players
+      multiplayer((v >> 4) & 3)
     case a if a >= 0x6004 && a <= 0x6007 => pads(a & 3) = v
     case _ => ()

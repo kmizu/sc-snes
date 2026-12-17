@@ -6,12 +6,14 @@ import java.nio.charset.StandardCharsets
 
 /** Persistent cartridge state, separate from the mapper's volatile bank selects. */
 final class GbMedia(val bytes: Array[Byte], val second: Boolean = false,
-    val boot: Option[Array[Byte]] = None, clock: Clock = Clock.systemUTC()):
+    val boot: Option[Array[Byte]] = None, clock: Clock = Clock.systemUTC(),
+    val builtinHost: Boolean = false):
   require(bytes.length >= 32768 && bytes.length <= 8388608 && bytes.length % 16384 == 0,"GB ROM size")
   require(bytes(0x143) != 0xc0.toByte,"Game Boy Color only")
   require(boot.forall(_.length == 256),"SGB boot ROM size")
   val id = Cartridge.digest(bytes)
   val title = new String(bytes,0x134,if bytes(0x143) < 0 then 11 else 16,StandardCharsets.US_ASCII).takeWhile(_ != 0).trim
+  val enhanced = bytes(0x146) == 3 && bytes(0x14b) == 0x33
   val kind = bytes(0x147) & 255
   val mapper = kind match
     case 0 | 8 | 9 => 0

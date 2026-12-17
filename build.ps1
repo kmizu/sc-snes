@@ -76,6 +76,10 @@ try {
         $tasks += 'Test / runMain scsnes.Sm83Checks'
         $tasks += 'Test / runMain scsnes.MooneyeChecks'
         Get-CheckedRomFile 'https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/tobutobugirl/tobu.gb' "$path/tobu.gb" '5D3871CAE77DB2287807E8914FD21F76203E73AA3FEC20955489D45CB4571D8F'
+        $gb = 'https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries'
+        Get-CheckedRomFile "$gb/magic-screen/Magic%20Screen%20(Etch-A-Sketch)%20(SGB).gb" "$path/magic.gb" 'EE71AA1B7749BEA4CA409C0871409EA00DC8A5C42C933ED363CD3D3B5BFB6100'
+        Get-CheckedRomFile "$gb/drludos_dmg-vs-super-game-boy/files/DMGvsSGB_jam.gb" "$path/dmg-vs-sgb.gb" '675FC1DD5CE442E99B16AD477D852CF8FC556EB1F24F4C872B2308F43F4C08D0'
+        Get-CheckedRomFile "$gb/cloudscomputing__sgb-sou-trn-demo/sgb_mus.gb" "$path/sgb-music.gb" 'CA861C0A971AD6AA915654F97C0782C7290AF37B20B81F19AFF1BCB804A42B8C'
         $tasks += 'Test / runMain scsnes.SgbChecks'
         $path = Join-Path $romdir 'ppu'
         New-Item -ItemType Directory -Path $path -Force | Out-Null

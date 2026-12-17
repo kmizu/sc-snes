@@ -1,10 +1,10 @@
 package scsnes
 
 /** Small original LoROM host for users without a dumped SNES-side SGB BIOS.
-  * All transfers are ordinary 65C816 instructions, ICD2 reads and SNES DMA.
-  * It displays the four LCD shades and forwards controller 1. */
+  * Streams the LCD through ICD2 and SNES DMA. SGB-aware games use BG3
+  * under a BG1 border and read up to four pads via the second-port tap. */
 private[scsnes] object SgbBios:
-  def image(): Array[Byte] =
+  def image(enhanced: Boolean = false): Array[Byte] =
     val rom = new Array[Byte](32768)
     val labels = scala.collection.mutable.Map.empty[String,Int]
     val fixups = scala.collection.mutable.ArrayBuffer.empty[(Int,String)]
@@ -29,13 +29,14 @@ private[scsnes] object SgbBios:
 
     emit(0x78,0xd8) // SEI, CLD
     set(0x2100,128)
-    set(0x2105,0)
-    set(0x2107,0x20)
-    set(0x210b,0)
-    set(0x210e,255)
-    set(0x210e,3)
+    set(0x2105,if enhanced then 1 else 0)
+    set(if enhanced then 0x2109 else 0x2107,0x20)
+    set(0x210b,if enhanced then 3 else 0)
+    val scroll = if enhanced then 0x2112 else 0x210e
+    set(scroll,255)
+    set(scroll,3)
     set(0x2121,0)
-    for color <- Seq(0x739b,0x4a90,0x2d88,0x10a3) do
+    for color <- SgbHost.defaultColors do
       set(0x2122,color)
       set(0x2122,color >> 8)
     set(0x2115,128)
@@ -43,7 +44,8 @@ private[scsnes] object SgbBios:
     transfer(0,1,0x18,0x9000,2048)
     word(0x2116,0)
     transfer(0,9,0x18,0x9cff,16)
-    set(0x212c,1)
+    set(0x212c,if enhanced then 4 else 1)
+    if enhanced then set(0x4201,255)
     set(0x4200,1)
     word(0x4300,0x8008) // fixed $00:7800 to WMDATA
     word(0x4302,0x7800)
@@ -64,6 +66,9 @@ private[scsnes] object SgbBios:
     set(0x2100,15)
     emit(0xae,0x19,0x42,0xbd,0,0x9b,0x85,2,0xad,0x18,0x42)
     emit(0x4a,0x4a,0x4a,0x29,16,0x05,2,0x49,255,0x8d,4,0x60)
+    if enhanced then
+      emit(0x20,0,0x82) // JSR $8200
+      emit(0x20,0,0x83) // JSR $8300
     mark("check")
     emit(0xae,0,0x60,0xbd,0,0x98,0xc5,0)
     branch(0xf0,"poll")
@@ -82,6 +87,43 @@ private[scsnes] object SgbBios:
     word(0x4305,320)
     set(0x420b,1)
     emit(0xe6,0,0x4c,labels("poll"),0x80 | (labels("poll") >> 8))
+    if enhanced then
+      require(pc <= 0x200)
+      pc = 0x200
+      // P2 is JOY2. An adapter on port 2 also supplies P3 on JOY4.
+      for (source,dest) <- Seq(0x1a -> 5,0x1e -> 6) do
+        emit(0xae,source+1,0x42,0xbd,0,0x9b,0x85,2,0xad,source,0x42)
+        emit(0x4a,0x4a,0x4a,0x29,16,0x05,2,0x49,255,0x8d,dest,0x60)
+      // Probe D1 while strobing. Without a tap, report P4 released.
+      set(0x4016,1)
+      emit(0xad,0x17,0x40,0x9c,0x16,0x40,0x29,2)
+      branch(0xd0,"tap")
+      set(0x6007,255)
+      emit(0x60)
+      mark("tap")
+      set(0x4201,127)
+      emit(0xa2,8)
+      mark("serial")
+      emit(0xad,0x17,0x40,0x4a,0x26,3,0xca)
+      branch(0xd0,"serial")
+      emit(0xa6,3,0xbd,0,0x9b,0x85,2,0xad,0x17,0x40)
+      emit(0x29,1,0x0a,0x0a,0x0a,0x0a,0x05,2,0x49,255,0x8d,7,0x60)
+      set(0x4201,255)
+      emit(0x60)
+      // JUMP transfers control to guest 65C816 code. Use real long
+      // indirect jumps so the guest may replace the NMI address in WRAM.
+      pc = 0x300
+      emit(0xa5,0xb7)
+      branch(0xf0,"return")
+      emit(0x18,0xfb,0x20,0x10,0x83) // CLC / XCE / JSR $8310
+      emit(0x38,0xfb,0x64,0xb7) // return via a bank-zero RTS
+      mark("return")
+      emit(0x60)
+      pc = 0x310
+      emit(0xdc,0xb8,0,0xdc,0xbb,0)
+      for vector <- Seq(0x7fea,0x7ffa) do
+        rom(vector) = 0x13
+        rom(vector+1) = 0x83.toByte
     for (i,label) <- fixups do
       val d = labels(label)-i-1
       require(d == d.toByte)

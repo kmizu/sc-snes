@@ -56,12 +56,30 @@ try {
         $options.ArgumentList = '"'+$test+'/'+$file+'"'
         $env:JAVA_TOOL_OPTIONS = '-Dscsnes.prefs=sc-snes-tests/bs "-Dscsnes.saves='+$test+'/saves" "-Dscsnes.firmware='+$test+'"'
     } elseif ($SuperGameBoy) {
-        # An MBC1 program enables battery RAM and stores two bytes. Only the
+        # An MBC1 program enables battery RAM and stores four pad IDs. Only the
         # handheld CPU can write this memory, after the SNES host releases reset.
         $gb = [byte[]]::new(32KB)
+        $gb[0x146] = 3
         $gb[0x147] = 3
         $gb[0x149] = 2
-        ([byte[]](0x3e,10,0xea,0,0,0x3e,0x47,0xea,0,0xa0,0x3e,0x42,0xea,1,0xa0,0x18,0xfe)).CopyTo($gb,0x100)
+        $gb[0x14b] = 0x33
+        ([byte[]](0xc3,0x50,1)).CopyTo($gb,0x100)
+        # Send a four-player request through JOYP. Read and store all four
+        # IDs, advancing the player on each rising P15 edge.
+        $program = [Collections.Generic.List[byte]]::new()
+        $program.AddRange([byte[]](0x3e,10,0xea,0,0))
+        $packet = [byte[]]::new(16)
+        $packet[0] = 0x89
+        $packet[1] = 3
+        for ($bit = -1; $bit -le 128; $bit++) {
+            $pulse = if ($bit -eq -1) { 0 } elseif ($bit -lt 128 -and ($packet[$bit -shr 3] -band (1 -shl ($bit -band 7)))) { 16 } else { 32 }
+            $program.AddRange([byte[]](0x3e,$pulse,0xe0,0,0x3e,48,0xe0,0))
+        }
+        for ($i = 0; $i -lt 4; $i++) {
+            $program.AddRange([byte[]](0xf0,0,0xe6,15,0xea,$i,0xa0,0x3e,16,0xe0,0,0x3e,48,0xe0,0))
+        }
+        $program.AddRange([byte[]](0x18,0xfe))
+        $program.CopyTo($gb,0x150)
         $file = 'handheld check.gb'
         [IO.File]::WriteAllBytes("$test/$file",$gb)
         $options.ArgumentList = '"'+$test+'/'+$file+'"'
@@ -116,8 +134,8 @@ try {
     }
     if ($SuperGameBoy) {
         $saved = [IO.File]::ReadAllBytes($save)
-        if ($saved.Length -ne 8KB -or $saved[0] -ne 0x47 -or $saved[1] -ne 0x42) { throw 'GB program did not write SRAM' }
-        Write-Output 'OK: Super Game Boy host started SM83 and persisted MBC1 RAM'
+        if ($saved.Length -ne 8KB -or ($saved[0..3] -join ',') -ne '15,14,13,12') { throw 'SGB controller IDs missing from SRAM' }
+        Write-Output 'OK: Super Game Boy host started SM83 and persisted four JOYP IDs in MBC1 RAM'
     }
     Write-Output 'OK: bundled Java and SDL, clean shutdown, standalone EXE only'
 } finally {

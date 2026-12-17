@@ -23,6 +23,17 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
     flag(2,r == 0)
     r
 
+  // The built-in SGB host can hand the SPC700 to a program supplied
+  // over SOU_TRN, or leave it idle while servicing N-SPC commands.
+  private[scsnes] def startSgbDriver(address: Int): Unit =
+    halted = address < 0
+    if !halted then
+      control = 0
+      pc = address & 65535
+      s = 0xef
+      p = 0
+      test = 0x0a
+
   def run(clocks: Int): Unit =
     debt += clocks
     while debt > 0 do

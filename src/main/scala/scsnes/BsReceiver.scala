@@ -41,6 +41,7 @@ private[scsnes] final class BsReceiver(directory: Path,clock: Clock = Clock.syst
         decoder(word >> 8) = word & 255
 
   private val streams = Array.fill(2)(new Stream)
+  private var statusPhase = 0
   private val second = 21477272
   private val interval = second/600  // estimated frame spacing, not a measured RF rate
   private def timePacket(): Array[Byte] =
@@ -133,14 +134,18 @@ private[scsnes] final class BsReceiver(directory: Path,clock: Clock = Clock.syst
 
   def run(clocks: Int): Unit =
     eeprom.run(clocks)
-    streams(0).run(clocks)
-    streams(1).run(clocks)
+    // The two activity bits oscillate independently of software reads.
+    // Approximate their half-period with one data-frame interval.
+    if (registers(0) & 3) != 0 then statusPhase = (statusPhase+clocks) % (interval*2)
+    if (registers(0) & 1) != 0 then
+      streams(0).run(clocks)
+      streams(1).run(clocks)
   def read(port: Int): Int =
     val i = port-0x2188
     if i < 12 then streams(i/6).read(i%6)
     else port match
       case 0x2195 => 0
-      case 0x2196 => 0x10
+      case 0x2196 => if statusPhase >= interval then 0x19 else 0x10
       case 0x2198 => eeprom.read
       case 0x2199 => (registers(5) & 127) | serialIn
       case _ => registers(i-12)
@@ -150,5 +155,7 @@ private[scsnes] final class BsReceiver(directory: Path,clock: Clock = Clock.syst
     else
       if port == 0x2198 then eeprom.write(value)
       if port == 0x2199 then serial(value)
-      if port == 0x2194 && (value & 1) == 0 then resetSerial()
+      if port == 0x2194 then
+        if (value & 1) == 0 then resetSerial()
+        if (value & 3) == 0 then statusPhase = 0
       registers(i-12) = if port == 0x2194 then value & 15 else value

@@ -162,6 +162,32 @@ class SatellaviewSuite extends munit.FunSuite:
       finally r.close()
     }
 
+  test("Receiver settings gate both streams independently of status activity and preserve queued packets"):
+    temp { root =>
+      val r = new BsReceiver(root)
+      val tick = 21477272/600
+      try
+        for port <- List(0x218b,0x218c,0x2191,0x2192) do r.write(port,1)
+        r.run(tick)
+        assertEquals(r.read(0x2196),16)
+        r.write(0x2194,2)
+        r.run(tick)
+        assertEquals(r.read(0x2196),25)
+        assertEquals(r.read(0x2196),25)
+        for port <- List(0x218a,0x2190) do assertEquals(r.read(port),0)
+        r.write(0x2194,1)
+        r.run(tick)
+        assertEquals(r.read(0x2196),16)
+        r.write(0x2194,12)
+        r.run(21477272)
+        for port <- List(0x218a,0x2190) do assertEquals(r.read(port),1)
+        for port <- List(0x218b,0x2191) do assertEquals(r.read(port),144)
+        for port <- List(0x218c,0x2192); _ <- 1 to 22 do r.read(port)
+        r.run(21477272)
+        for port <- List(0x218a,0x2190) do assertEquals(r.read(port),0)
+      finally r.close()
+    }
+
   private def code(bytes: Array[Byte],at: Int,data: Int*): Unit =
     data.iterator.map(_.toByte).copyToArray(bytes,at)
   private def bios: Array[Byte] =
@@ -408,6 +434,7 @@ class SatellaviewSuite extends munit.FunSuite:
     temp { dir =>
       val now = Clock.fixed(Instant.parse("2000-02-29T14:23:45Z"),ZoneOffset.ofHours(9))
       val r = new BsReceiver(dir,now)
+      r.write(0x2194,1)
       val frame = 21477272/600
       val first = Array.tabulate[Byte](47)(i => (20+i).toByte)
       Files.write(dir.resolve("BSX0124-0.bin"),first)
@@ -446,6 +473,7 @@ class SatellaviewSuite extends munit.FunSuite:
   test("receiver overrun can be cleared and a missing channel does not replay stale data") {
     temp { dir =>
       val r = new BsReceiver(dir)
+      r.write(0x2194,1)
       Files.write(dir.resolve("BSX0001-0.bin"),Array.fill[Byte](22*129)(0x45))
       r.write(0x2188,1)
       r.write(0x218b,1)
@@ -468,6 +496,7 @@ class SatellaviewSuite extends munit.FunSuite:
       val body = Array.tabulate[Byte](22)(i => (i*13).toByte)
       Files.write(folder.resolve("BSX0121-0.bin"),body)
       val m = new Machine(c)
+      m.write(0x802194,1)
       m.write(0x80218e,0x21)
       m.write(0x80218f,1)
       m.write(0x2191,1)

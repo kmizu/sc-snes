@@ -20,7 +20,10 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
   private var receiver: BsReceiver = null
   def connectReceiver(enabled: Boolean): Unit =
     if enabled || bs != null then
-      if receiver == null then receiver = new BsReceiver(cart.channels,receiverClock)
+      if receiver == null then
+        receiver = new BsReceiver(cart.channels,receiverClock)
+        // Direct entry bypasses the BS-X BIOS receiver setup.
+        if cart.bs.exists(_.direct.nonEmpty) then receiver.write(0x2194,1)
     else closeReceiver()
   def closeReceiver(): Unit =
     if receiver != null then receiver.close()

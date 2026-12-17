@@ -30,7 +30,7 @@ DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。
 
 [$2198 の EEPROM](src/main/scala/scsnes/BsEeprom.scala) は [2913C の仕様書](https://wiki.superfamicom.org/uploads/DSAIHSC00047710.pdf) を参照。前半 32 ワードは保護し、仮の識別番号とチェックサムを格納する。読み出し、連続読み出し、書き込み許可と禁止、単語と一括の書き込みと消去、再接続後の復元を検査する。書き込みは選択解除時に反映し、ビジー時間は約 4 ms と仮定した。実機の信号との照合は未実施。
 
-[サウンドリンク](src/main/scala/scsnes/SoundLink.scala) は [受信機のレジスタ仕様](https://wiki.superfamicom.org/satellaview-registers) に基づき、$2197 の初期値と消音、録音の時間経過、左右別の飽和加算と再生終了を合成 WAV で検査する。[シリアル端子の仕様](https://patrickjohnston.org/ASM/ROM%20data/snestek.htm) を参考に $2199 の選択、クロック、24 ビットの応答、音声 1・2 と 3・4 の切替を検査する。クロックのエッジは仮定。MN88821 の選局以外の設定、$2196 の変化するビットと放送スケジュールは未再現。
+[サウンドリンク](src/main/scala/scsnes/SoundLink.scala) は [受信機のレジスタ仕様](https://wiki.superfamicom.org/satellaview-registers) に基づき、$2197 の初期値と消音、録音の時間経過、左右別の飽和加算と再生終了を合成 WAV で検査する。[シリアル端子の仕様](https://patrickjohnston.org/ASM/ROM%20data/snestek.htm) を参考に $2199 の選択、クロック、24 ビットの応答、音声 1・2 と 3・4 の切替を検査する。クロックのエッジは仮定。$2194 のビット 0 で両ストリームの新規受信を制御する。停止時も受信済みのデータは読み出せる。BIOS を介さない直接起動では受信を有効にして開始する。$2196 のビット 0・3 は $2194 の下位 2 ビットのいずれかが有効な間、約 1/600 秒ごとに同時に反転すると仮定した。実機の周期と位相は未検証。MN88821 の選局以外の設定と放送スケジュールは未再現。
 
 ### ROM の並び順
 

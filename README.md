@@ -56,7 +56,11 @@ Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスー�
 - `Spc7110.scala` と `Spc7110Decoder.scala` は SPC7110 のデータ ROM、ページ切替、乗除算、3 モードの展開、行の読み飛ばしと DMA を実装。RTC-4513 搭載基板では `EpsonRtc.scala` がカレンダーと時刻を処理する。保存先はセーブと同じフォルダの `.rtc` ファイル。
 - `Srtc.scala` は S-RTC の日時設定と読み取りに対応。ゲームが設定した時刻と PC のローカル時刻との差を、セーブと同じフォルダの `.rtc` ファイルに保存する。
 - `Dsp2.scala` は DSP-2 のタイル変換、透過合成、反転、乗算、拡大縮小を実装。拡大縮小は近似。加減算、乗算のハードウェア固有の不具合には未対応。
-- 特殊チップはすべて試験対応で、搭載する市販ソフトは未検証。ST018 などは未対応。未対応と判定したカートリッジは起動前に警告する。[機能別の検証範囲と残る制限](COMPATIBILITY.md)を参照。
+- 特殊チップはすべて試験対応で、搭載する市販ソフトは未検証。未対応と判定したカートリッジは起動前に警告する。[機能別の検証範囲と残る制限](COMPATIBILITY.md)を参照。
+
+### ST018 のファームウェア
+
+`ArmV3.scala` と `St018.scala` は ARMv3 の 32 ビット命令と本体側の通信ポートを実装している。ST018 用には `%USERPROFILE%\.sc-snes\firmware\st018.rom`（プログラム 128 KiB にデータ 32 KiB を連結、計 160 KiB）または同じフォルダに `st018.program.rom` と `st018.data.rom` が必要。タイミングは近似で、実ファームウェアとゲームの組み合わせは未検証。
 
 ### NEC 製 DSP のファームウェア
 
@@ -121,4 +125,4 @@ sbt "Test / runMain scsnes.RestoreHarid Romancing-Sa-Ga3.sfc imported.srm restor
 
 ## English quick start
 
-Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. Press Enter to start, Shift for Select, arrows to move, Z/X for B/A, A/S for Y/X, and Q/W for L/R. Space pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1, DSP-1, DSP-2, S-DD1, OBC1, CX4, SPC7110, RTC-4513 and S-RTC support is experimental. DSP-3, DSP-4, ST010 and ST011 require user-supplied firmware under `%USERPROFILE%\.sc-snes\firmware` (e.g. `dsp3.rom` or `dsp3.program.rom` plus `dsp3.data.rom`). DSP-1 and DSP-2 use their command implementations unless firmware is provided. See COMPATIBILITY.md for test coverage. Timing, graphics and sound are approximate. No games are included.
+Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. Press Enter to start, Shift for Select, arrows to move, Z/X for B/A, A/S for Y/X, and Q/W for L/R. Space pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1, DSP-1, DSP-2, S-DD1, OBC1, CX4, SPC7110, RTC-4513 and S-RTC support is experimental. DSP-3, DSP-4, ST010, ST011 and ST018 require user-supplied firmware under `%USERPROFILE%\.sc-snes\firmware` (e.g. `dsp3.rom` or `dsp3.program.rom` plus `dsp3.data.rom`). DSP-1 and DSP-2 use their command implementations unless firmware is provided. Sufami Turbo mini-cartridges need a 256 KiB stbios.bin in the firmware directory or an embedded BIOS. Choose **File → Open Sufami Turbo pair** for a second cartridge. See COMPATIBILITY.md for test coverage. Timing, graphics and sound are approximate. No games are included.

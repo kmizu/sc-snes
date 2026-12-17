@@ -20,6 +20,8 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
   val chip = if turbo.isDefined then 0 else rom(h + 22) & 255
   val fast = turbo.isDefined || (rom(h + 21) & 16) != 0
   val cx4 = chip == 0xf3 && mapping == Mapping.LoROM
+  val st018 = chip == 0xf5 && mapping == Mapping.LoROM
+  val armFirmware = if st018 then firmwareDir.flatMap(St018.firmware) else None
   val spc7110 = mapping == Mapping.HiROM && (rom(h+21) & 15) == 10 && (chip == 0xf5 || chip == 0xf9)
   val epson = Option.when(spc7110 && chip == 0xf9)(new EpsonRtc())
   val rtc = Option.when(chip == 0x55)(new Srtc())
@@ -45,9 +47,10 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
     firmware <- NecFirmware.load(board,dir)
   yield firmware
   private val seta = necBoard.exists(_.seta)
-  val supported = necFirmware.nonEmpty || chip <= 2 || cx4 || spc7110 || rtc.nonEmpty || obc1 || sdd1 || superFx || sa1 || dsp1 || dsp2
+  val supported = armFirmware.nonEmpty || necFirmware.nonEmpty || chip <= 2 || cx4 || spc7110 || rtc.nonEmpty || obc1 || sdd1 || superFx || sa1 || dsp1 || dsp2
   val hardware =
     if turbo.nonEmpty then "Sufami Turbo"
+    else if st018 then "ST018"
     else if cx4 then "CX4"
     else if epson.nonEmpty then "SPC7110 + RTC-4513"
     else if spc7110 then "SPC7110"
@@ -61,7 +64,7 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
     else if necBoard.nonEmpty then necBoard.get.file.toUpperCase(Locale.ROOT)
     else mapping.toString
   def clockDirty: Boolean = rtc.exists(_.dirty) || epson.exists(_.dirty)
-  val battery = turbo.exists(_.ram.nonEmpty) || seta || spc7110 || rtc.nonEmpty || obc1 || chip == 2 || chip == 5 || chip == 0x15 || chip == 0x1a || chip == 0x35 || chip == 0x45
+  val battery = st018 || turbo.exists(_.ram.nonEmpty) || seta || spc7110 || rtc.nonEmpty || obc1 || chip == 2 || chip == 5 || chip == 0x15 || chip == 0x1a || chip == 0x35 || chip == 0x45
   private val exponent =
     if seta then 2
     else if obc1 || spc7110 then 3

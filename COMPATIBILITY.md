@@ -15,6 +15,7 @@
 | Super FX | GSU テスト 40 本と OpenSNES のデモ 2 本、分岐遅延と IRQ | 待ち時間と競合、実ゲーム |
 | SA-1 | リセット、共有メモリ、DMA、演算、割り込み、ベンチマークとデモの進行 | 競合、転送時間、ベンチマーク数値の実機一致、実ゲーム |
 | DSP-1 / DSP-2 | DSP-1 の演算・ラスタ転送とデモ、DSP-2 のタイル変換・透過合成・反転・乗算・縮小 | コマンド単位で近似。固定小数点精度や未実装コマンド、実ゲーム |
+| ST018 | ARMv3 の演算とシフト、条件、乗算、スタック、バンク、例外、非整列アクセス、65C816 との双方向通信、リセット | 実ファームウェアとゲームは未検証。内部タイマーの満了時の動作、IRQ、例外ベクタの切替、26 ビットモードは未再現。クロックと待ち時間は近似 |
 | NEC uPD77C25 / uPD96050 | DSP-1〜4、ST010 / 011 の各ポートに自作命令列を接続。65C816 との通信、8 / 16 ビット転送、演算、条件分岐、上位ページ呼び出し、共有 RAM の復元 | チップ固有の実ファームウェアとゲームの組み合わせは未検証。ST010 / 011 の区別は ROM サイズから推定。シリアル端子などの未接続信号は未再現 |
 | S-DD1 | 固定 DMA で 16 形式を各 512 バイト検査。ページ切替、通常転送、要求ビット | 人工データによる検証。実ゲーム、特殊なバンク配置 |
 | CX4 | 65C816 から HG51B を起動。24 ビット演算、48 ビット積、分岐とページ呼び出し、割り込み、DMA、キャッシュ、演算テーブル全体の SHA-256 | 実ゲーム、ROM のバス競合、キャッシュ境界、演算と割り込みのタイミング |
@@ -23,17 +24,19 @@
 | スーファミターボ | 合成 BIOS から 65C816 が A を起動して B を読み、両方の SRAM に書き込む。単独・結合・ZIP・入れ替え・同一タイトルのセーブ分離と EXE への 2 本指定 | 実 BIOS と市販ミニカセットの組み合わせは未検証。BIOS 単体の起動は対象外 |
 | Windows 配布版 | 日英切替、ポーズ、コントローラ画面。Java が PATH にない状態で単体 EXE を起動、公開 ROM の指定起動と終了、展開先の削除 | 実機の画面・スピーカー・USB の確認は手動 |
 
-DSP-3 / 4 と ST010 / 011 は対応するファームウェアが必要。未対応の例には ST018、サテラビュー、スーパーゲームボーイがある。
+DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。サテラビュー、スーパーゲームボーイなどは未対応。
 
 ## 再現手順
 
-Windows x64、PowerShell 7、JDK 25 で `./ci.ps1` を実行する。手元の市販 ROM とセーブは使わない。テスト対象は [HardwareSuite](src/test/scala/scsnes/HardwareSuite.scala)、[SufamiSuite](src/test/scala/scsnes/SufamiSuite.scala)、[NecSuite](src/test/scala/scsnes/NecSuite.scala)、[Cx4Suite](src/test/scala/scsnes/Cx4Suite.scala)、[Spc7110Suite](src/test/scala/scsnes/Spc7110Suite.scala)、[RomChecks](src/test/scala/scsnes/RomChecks.scala)、[PpuChecks](src/test/scala/scsnes/PpuChecks.scala)、[HardwareChecks](src/test/scala/scsnes/HardwareChecks.scala)、[ChipChecks](src/test/scala/scsnes/ChipChecks.scala)、[UiProbe](src/test/scala/scsnes/UiProbe.scala) と [単体 EXE の検査](packaging/Test-Standalone.ps1) で確認できる。
+Windows x64、PowerShell 7、JDK 25 で `./ci.ps1` を実行する。手元の市販 ROM とセーブは使わない。テスト対象は [HardwareSuite](src/test/scala/scsnes/HardwareSuite.scala)、[St018Suite](src/test/scala/scsnes/St018Suite.scala)、[SufamiSuite](src/test/scala/scsnes/SufamiSuite.scala)、[NecSuite](src/test/scala/scsnes/NecSuite.scala)、[Cx4Suite](src/test/scala/scsnes/Cx4Suite.scala)、[Spc7110Suite](src/test/scala/scsnes/Spc7110Suite.scala)、[RomChecks](src/test/scala/scsnes/RomChecks.scala)、[PpuChecks](src/test/scala/scsnes/PpuChecks.scala)、[HardwareChecks](src/test/scala/scsnes/HardwareChecks.scala)、[ChipChecks](src/test/scala/scsnes/ChipChecks.scala)、[UiProbe](src/test/scala/scsnes/UiProbe.scala) と [単体 EXE の検査](packaging/Test-Standalone.ps1) で確認できる。
 
 [NESER の公開 ROM](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) 41 本はテスト用の絵柄とレジスタ設定を基に期待値を計算する。解像度切替は 100 行目の境界を含む全画素、色演算は各色の組み合わせ、スプライトは表示範囲・重なり・折り返しなどを検査する。画面の縦方向は非インターレース時に 224 行で比較する。
 
 タイル単位のスクロール 6 本は説明と異なり起動後の BG3VOFS が −1 だった。このままの出力を部分検査した後、テスト側で BG3VOFS に 0 を書いてから次の画面全体を検査する。ROM のバイト列は変更しない。[SNESdev の説明](https://snes.nesdev.org/wiki/Offset-per-tile) に沿って、BG3 のタイルサイズが 16×16 のときは縦位置に 8 を足してから行番号を求める。
 
 画面ハッシュはこの実装の目視確認済みの出力を基準にする。変更時には画像を見比べ、変更の理由を調べてから基準を更新する。S-DD1 のハッシュは固有のゲームデータを使わず、同一の人工入力を別途 [Snes9x のデコーダ](https://github.com/snes9xgit/snes9x/blob/master/sdd1emu.cpp) に渡して取得した。CI と製品には比較用デコーダを含めていない。
+
+ARMv3 の演算テストは疑似乱数で構成した 4,096 命令を [Unicorn](https://github.com/unicorn-engine/unicorn/releases/tag/2.1.4) の ARM モードでも実行し、各命令直後の R0〜R7 と NZCV をリトルエンディアンの 32 ビット値で連結した SHA-256 を照合する。CI に必要なのは比較値のみ。ST018 の起動遅延と通信レジスタは [ares の ARM DSP](https://github.com/ares-emulator/ares/tree/master/ares/sfc/coprocessor/armdsp) も参考にした。起動時の 65,536 クロックは実測値ではない。
 
 SPC7110 の比較値も同じ方法で [Snes9x の SPC7110 デコーダ](https://github.com/snes9xgit/snes9x/blob/2971061cf07fdc6fc7d18883edf4e648eb16a6d2/spc7110dec.cpp) から取得した。レジスタの動作は [実装間で解釈が異なる点](https://github.com/gufranco/snes-spc7110-python/blob/main/OPEN-QUESTIONS.md) を確認し、行指定とストライド、先読みの更新、演算の待ち時間には [ares の SPC7110](https://github.com/ares-emulator/ares/tree/master/ares/sfc/coprocessor/spc7110) と同じ解釈を採用した。これらのタイミングは実機での計測値ではない。
 

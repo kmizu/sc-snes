@@ -223,8 +223,8 @@ class Player extends Application:
   private def load(file: Path,second: Option[Path] = None): Unit =
     try
       val cart = second.fold(Cartridge.load(file))(b => Cartridge.pair(file,b))
-      if !cart.supported && cart.necBoard.nonEmpty then
-        val name = cart.necBoard.get.file
+      if !cart.supported && (cart.necBoard.nonEmpty || cart.st018) then
+        val name = if cart.st018 then "st018" else cart.necBoard.get.file
         val folder = NecFirmware.home
         alert(Alert.AlertType.WARNING,tr("チップ用ファームウェアが必要","Cartridge firmware required"),
           tr(s"${cart.hardware} のファームウェアを $folder に置いて、もう一度ROMを開いてな。",

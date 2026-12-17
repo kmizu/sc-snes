@@ -21,10 +21,25 @@ try {
     $java = Join-Path $jdk 'bin/java.exe'
     $launcher = Join-Path $PSScriptRoot 'target/launcher.jar'
     New-Item -ItemType Directory -Path target -Force | Out-Null
-    if (!(Test-Path $launcher)) {
-        Invoke-WebRequest 'https://repo.maven.apache.org/maven2/org/scala-sbt/sbt-launch/1.11.7/sbt-launch-1.11.7.jar' -OutFile $launcher
+    $launcherHash = 'F92A2095AC75008764FE3B2B793FFE624C4FBEF5BFD9B0022E4BC2DAF668C651'
+    if (!(Test-Path -LiteralPath $launcher)) {
+        $artifact = 'org/scala-sbt/sbt-launch/1.11.7/sbt-launch-1.11.7.jar'
+        $partial = "$launcher.$PID.part"
+        try {
+            try {
+                Invoke-WebRequest "https://repo.maven.apache.org/maven2/$artifact" -OutFile $partial -TimeoutSec 45
+            } catch {
+                Write-Warning "Maven Central download failed. Trying Google's Maven Central mirror."
+                Invoke-WebRequest "https://maven-central.storage-download.googleapis.com/maven2/$artifact" -OutFile $partial -TimeoutSec 45
+            }
+            if ((Get-FileHash -LiteralPath $partial).Hash -ne $launcherHash) { throw "sbt launcher SHA-256 mismatch" }
+            Move-Item -LiteralPath $partial -Destination $launcher
+        } finally {
+            if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial }
+        }
+    } elseif ((Get-FileHash -LiteralPath $launcher).Hash -ne $launcherHash) {
+        throw "sbt launcher SHA-256 mismatch"
     }
-    if ((Get-FileHash $launcher).Hash -ne 'F92A2095AC75008764FE3B2B793FFE624C4FBEF5BFD9B0022E4BC2DAF668C651') { throw "sbt launcher SHA-256 mismatch" }
     if ((Get-FileHash native/SDL2.dll).Hash -ne 'B37740A72A7A9706216DF9F0134894BB7A850B356FD149398C67D874CBCFACB4') { throw "SDL2 SHA-256 mismatch" }
     $tasks = @('test','stage')
     if ($RomTests) {

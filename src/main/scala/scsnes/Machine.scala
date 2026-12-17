@@ -76,10 +76,14 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
   private var lockAt = -1
   private def cycleTime = elapsed+waitClocks+(if inDma then dmaOffset else busCycles*6)
   private def readTime = cycleTime-(if inDma then 0 else 4)
+  // Cartridge processors keep running while the host bus is unavailable.
+  // Payload slots are clocked separately by moveByte and table.
+  private def stall(clocks: Int): Unit =
+    waitClocks += clocks
+    if clockPorts then expansion.run(clocks)
   private def refresh(at: Int): Unit =
     if at >= refreshAt then
-      waitClocks += 40
-      if cart.sa1 then expansion.run(40)
+      stall(40)
       refreshAt = Int.MaxValue
   private def poll(at: Int): Unit =
     events.advance(lineStart+at)
@@ -134,7 +138,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
 
   private def arbitrate(speed: Int): Unit =
     if resume then
-      waitClocks += speed-dmaTime%speed
+      stall(speed-dmaTime%speed)
       resume = false
     val now = cycleTime
     refresh(now)
@@ -143,11 +147,11 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       else if !pendingH then pendingH = true
       else
         val before = waitClocks
-        waitClocks += 8-dmaPhase(now)
+        stall(8-dmaPhase(now))
         dmaOffset = busCycles*6
         horizontal(setupH)
         completedH()
-        waitClocks += speed-(waitClocks-before)%speed
+        stall(speed-(waitClocks-before)%speed)
 
   override def idle(): Unit =
     arbitrate(6)
@@ -355,7 +359,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       val c = 0x300+16*dmaChannel
       dmaIndex = 0
       if expansion != null then expansion.startDma(dmaChannel,(io(c+4)<<16) | word(c+2),io(c))
-      waitClocks += 8
+      stall(8)
     else
       val c = 0x300+16*dmaChannel
       val control = io(c)
@@ -377,12 +381,14 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       elapsed += waitClocks+6
       dmaTime = 8-dmaPhase(elapsed)+8
       elapsed += dmaTime
+      if clockPorts then expansion.run(dmaTime)
       waitClocks = 0
       dmaStarted = true
       dmaOffset = 0
     while elapsed < end && dmaMask != 0 do
       if elapsed >= refreshAt then
         elapsed += 40
+        if clockPorts then expansion.run(40)
         refreshAt = Int.MaxValue
       else
         if hRequest != Int.MaxValue && elapsed >= hRequest+16 then
@@ -391,7 +397,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
           completedH()
           // Returning the bus to a suspended channel costs a slot. This
           // also covers the HDMA table's terminating (no-data) line.
-          if active && dmaMask != 0 then waitClocks += 8
+          if active && dmaMask != 0 then stall(8)
         else dmaSlot()
         dmaTime += waitClocks
         elapsed += waitClocks
@@ -416,7 +422,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       if dmaChannel >= 0 && (channels & (1 << dmaChannel)) != 0 then finishChannel()
       dmaMask &= ~channels
     inDma = true
-    waitClocks += 8
+    stall(8)
     // An instruction can cross both the last active pixel and the HDMA
     // request before control returns to the scanline scheduler.
     if !init then finishLine()
@@ -572,6 +578,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       refreshAt = 538-((fieldPhase+lineStart)&7)
       if elapsed >= refreshAt then
         elapsed += 40
+        if clockPorts then expansion.run(40)
         refreshAt = Int.MaxValue
       if line == ppu.height+1 then
         ppu.vblank()

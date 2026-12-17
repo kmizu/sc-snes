@@ -267,6 +267,37 @@ class Spc7110Suite extends munit.FunSuite:
     assertEquals(clockRead(m,4,9),List(2,1,4,5,9,7,2,7,5))
   }
 
+  test("SPC7110 division continues while DRAM refresh or HDMA stalls the CPU") {
+    for (padding,hdma,expected) <- Seq((20,false,128),(22,false,0),(58,false,128),(58,true,0)) do
+      val b = image()
+      // First fetch at 186, then 14 clocks per NOP. The two 30-clock accesses straddle refresh at
+      // 536 or the HDMA request at 1104 (including HDMA table setup).
+      val code = Seq.fill(padding)(0xea) ++ Seq(0x9c,0x27,0x48,0xad,0x2f,0x48,0x85,0x20,0xdb)
+      code.zipWithIndex.foreach((v,i) => b(0x8000+i) = v.toByte)
+      val m = new Machine(Cartridge.parse(b))
+      if hdma then
+        send(m,0x100,1,0x80,0)
+        send(m,0x4300,0,0,0,1,0x7e)
+        m.write(0x420c,1)
+      m.frame(false)
+      assert(m.cpu.stopped)
+      assertEquals(m.read(0x20),expected,s"padding=$padding hdma=$hdma")
+  }
+
+  test("RTC serial handshake includes DMA alignment and channel setup clocks") {
+    for enabled <- Seq(false,true) do
+      val b = image(true)
+      val code = Seq(0xa2,if enabled then 1 else 0,0xa9,3,0x8d,0x41,0x48,
+        0x8e,0x0b,0x42,0xad,0x42,0x48,0x85,0x20,0xdb)
+      code.zipWithIndex.foreach((v,i) => b(0x8000+i) = v.toByte)
+      val m = new Machine(Cartridge.parse(b))
+      m.write(0x4840,1)
+      send(m,0x4300,0,0,0,1,0x7e,1,0)
+      m.frame(false)
+      assert(m.cpu.stopped)
+      assertEquals(m.read(0x20),if enabled then 128 else 0)
+  }
+
   test("Synthetic 65C816 cartridge polls SPC7110 status and transfers data without host intervention") {
     val b = image()
     val code = Seq(

@@ -1,6 +1,6 @@
 # sc-snes
 
-Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスーパーファミコンエミュレータ。画面は JavaFX、音声出力は Java Sound、USB コントローラ入力は SDL2 と JNA を使う。エミュレーション用の外部 DLL、BIOS、別途インストールする Java は不要。ゲーム ROM は同梱していない。
+Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスーパーファミコンエミュレータ。画面は JavaFX、音声出力は Java Sound、USB コントローラ入力は SDL2 と JNA を使う。標準カートリッジでは外部のエミュレーション用 DLL、BIOS、Java のインストールは不要。一部の特殊チップには別途ファームウェアが必要。ゲーム ROM と特殊チップのファームウェアは同梱していない。
 
 ## 起動
 
@@ -54,7 +54,20 @@ Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスー�
 - `Spc7110.scala` と `Spc7110Decoder.scala` は SPC7110 のデータ ROM、ページ切替、乗除算、3 モードの展開、行の読み飛ばしと DMA を実装。RTC-4513 搭載基板では `EpsonRtc.scala` がカレンダーと時刻を処理する。保存先はセーブと同じフォルダの `.rtc` ファイル。
 - `Srtc.scala` は S-RTC の日時設定と読み取りに対応。ゲームが設定した時刻と PC のローカル時刻との差を、セーブと同じフォルダの `.rtc` ファイルに保存する。
 - `Dsp2.scala` は DSP-2 のタイル変換、透過合成、反転、乗算、拡大縮小を実装。拡大縮小は近似。加減算、乗算のハードウェア固有の不具合には未対応。
-- 特殊チップはすべて試験対応で、搭載する市販ソフトは未検証。DSP-3 / 4、ST010 / 011 / 018 などは未対応。未対応と判定したカートリッジは起動前に警告する。[機能別の検証範囲と残る制限](COMPATIBILITY.md)を参照。
+- 特殊チップはすべて試験対応で、搭載する市販ソフトは未検証。ST018 などは未対応。未対応と判定したカートリッジは起動前に警告する。[機能別の検証範囲と残る制限](COMPATIBILITY.md)を参照。
+
+### NEC 製 DSP のファームウェア
+
+`NecDsp.scala` の uPD77C25 / uPD96050 コアは、カートリッジのチップ内にあるプログラムを実行する。必要に応じて、手元のファームウェアを `%USERPROFILE%\.sc-snes\firmware\` に置き、ROM を開き直す。EXE の隣に置く必要はない。
+
+| チップ | 単一ファイル | ファームウェアなしの動作 |
+| --- | --- | --- |
+| DSP-1 / 1A / 1B | `dsp1.rom`、`dsp1a.rom`、`dsp1b.rom` のいずれか | DSP-1 のコマンド実装を使用 |
+| DSP-2 | `dsp2.rom` | DSP-2 のコマンド実装を使用 |
+| DSP-3 / 4 | `dsp3.rom`、`dsp4.rom` | 必要なファイルを案内 |
+| ST010 / 011 | `st010.rom`、`st011.rom` | 必要なファイルを案内 |
+
+標準形式は 24 ビット命令と 16 ビットデータをリトルエンディアンで順に並べた 8 KiB（DSP）または 52 KiB（ST）。同じ名前で `.program.rom` と `.data.rom` に分割した形式も使える。例は `dsp3.program.rom`（6 KiB）と `dsp3.data.rom`（2 KiB）。DSP-1 系が複数ある場合の優先順は 1B → 1 → 1A。ST010 / 011 の 4 KiB の共有 RAM はゲームのセーブとして保存する。
 
 ## ビルドと検証
 
@@ -105,4 +118,4 @@ sbt "Test / runMain scsnes.RestoreHarid Romancing-Sa-Ga3.sfc imported.srm restor
 
 ## English quick start
 
-Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. Press Enter to start, Shift for Select, arrows to move, Z/X for B/A, A/S for Y/X, and Q/W for L/R. Space pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1, DSP-1, DSP-2, S-DD1, OBC1, CX4, SPC7110, RTC-4513 and S-RTC support is experimental. See COMPATIBILITY.md for test coverage. Timing, graphics and sound are approximate. No games are included.
+Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. Press Enter to start, Shift for Select, arrows to move, Z/X for B/A, A/S for Y/X, and Q/W for L/R. Space pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1, DSP-1, DSP-2, S-DD1, OBC1, CX4, SPC7110, RTC-4513 and S-RTC support is experimental. DSP-3, DSP-4, ST010 and ST011 require user-supplied firmware under `%USERPROFILE%\.sc-snes\firmware` (e.g. `dsp3.rom` or `dsp3.program.rom` plus `dsp3.data.rom`). DSP-1 and DSP-2 use their command implementations unless firmware is provided. See COMPATIBILITY.md for test coverage. Timing, graphics and sound are approximate. No games are included.

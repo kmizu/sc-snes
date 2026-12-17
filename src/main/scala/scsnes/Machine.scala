@@ -16,7 +16,8 @@ final class Machine(val cart: Cartridge) extends Bus:
   val apu = new Spc
   val cpu = new Cpu(this)
   val expansion: Expansion =
-    if cart.cx4 then new Cx4(cart)
+    if cart.necFirmware.nonEmpty then new NecDsp(cart,cart.necFirmware.get)
+    else if cart.cx4 then new Cx4(cart)
     else if cart.spc7110 then new Spc7110(cart)
     else if cart.obc1 then new Obc1(cart)
     else if cart.sdd1 then new Sdd1(cart)
@@ -25,8 +26,8 @@ final class Machine(val cart: Cartridge) extends Bus:
     else if cart.dsp2 then new Dsp2(cart)
     else if cart.dsp1 then new Dsp1(cart)
     else null
-  // SPC7110 status changes within one CPU instruction, between consecutive bus accesses.
-  private val clockPorts = cart.spc7110
+  // Port handshakes can complete between consecutive CPU bus accesses.
+  private val clockPorts = cart.spc7110 || cart.necFirmware.nonEmpty
   val lines = if cart.pal then 312 else 262
   val clock = if cart.pal then 21281370 else 21477272
   private var fieldClocks = 1364 * lines

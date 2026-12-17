@@ -5,6 +5,7 @@ Compile / mainClass := Some("scsnes.Main")
 Compile / run / fork := true
 Test / fork := true
 Test / parallelExecution := false
+Test / javaOptions += "-Dscsnes.firmware=" + (target.value / "test-firmware").getAbsolutePath
 javaOptions ++= Seq("-Dfile.encoding=UTF-8", "--enable-native-access=ALL-UNNAMED")
 
 // sbt runs from a temporary jar directory. Keep the packaged app's DLL

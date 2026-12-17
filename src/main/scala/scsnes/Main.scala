@@ -216,6 +216,14 @@ class Player extends Application:
   private def load(file: Path): Unit =
     try
       val cart = Cartridge.load(file)
+      if !cart.supported && cart.necBoard.nonEmpty then
+        val name = cart.necBoard.get.file
+        val folder = NecFirmware.home
+        alert(Alert.AlertType.WARNING,tr("チップ用ファームウェアが必要","Cartridge firmware required"),
+          tr(s"${cart.hardware} のファームウェアを $folder に置いて、もう一度ROMを開いてな。",
+             s"Place your ${cart.hardware} firmware in $folder and reopen the ROM.") +
+          s"\n\n$name.rom\n$name.program.rom + $name.data.rom")
+        return
       if !cart.supported then
         alert(Alert.AlertType.WARNING,tr("未対応のカートリッジ","Unsupported expansion hardware"),
           tr("このROMのカートリッジ形式にはまだ対応していないため、起動できないよ。","This ROM may require a cartridge expansion chip and was not started.") +

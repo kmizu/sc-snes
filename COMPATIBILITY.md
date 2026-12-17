@@ -15,17 +15,18 @@
 | Super FX | GSU テスト 40 本と OpenSNES のデモ 2 本、分岐遅延と IRQ | 待ち時間と競合、実ゲーム |
 | SA-1 | リセット、共有メモリ、DMA、演算、割り込み、ベンチマークとデモの進行 | 競合、転送時間、ベンチマーク数値の実機一致、実ゲーム |
 | DSP-1 / DSP-2 | DSP-1 の演算・ラスタ転送とデモ、DSP-2 のタイル変換・透過合成・反転・乗算・縮小 | コマンド単位で近似。固定小数点精度や未実装コマンド、実ゲーム |
+| NEC uPD77C25 / uPD96050 | DSP-1〜4、ST010 / 011 の各ポートに自作命令列を接続。65C816 との通信、8 / 16 ビット転送、演算、条件分岐、上位ページ呼び出し、共有 RAM の復元 | チップ固有の実ファームウェアとゲームの組み合わせは未検証。ST010 / 011 の区別は ROM サイズから推定。シリアル端子などの未接続信号は未再現 |
 | S-DD1 | 固定 DMA で 16 形式を各 512 バイト検査。ページ切替、通常転送、要求ビット | 人工データによる検証。実ゲーム、特殊なバンク配置 |
 | CX4 | 65C816 から HG51B を起動。24 ビット演算、48 ビット積、分岐とページ呼び出し、割り込み、DMA、キャッシュ、演算テーブル全体の SHA-256 | 実ゲーム、ROM のバス競合、キャッシュ境界、演算と割り込みのタイミング |
 | SPC7110 / RTC-4513 | 3 モード各 4 本の人工入力を 4 KiB ずつ検査。データ ROM、符号付きステップ、行指定、DMA、乗除算、合成した CPU プログラムからの状態監視。時計の停止、丸め、12 時間表示、うるう日、保存と復元 | 実ゲーム、処理時間と同時実行の精度、時計の発振と割り込み、無効な BCD 日付 |
 | OBC1 / S-RTC | スプライト属性の詰め込み、作業領域切替、時刻の読み書き、うるう日と再起動後の復元 | 実ゲーム、無効な日時、時計の発振誤差や PC の時刻変更 |
 | Windows 配布版 | 日英切替、ポーズ、コントローラ画面。Java が PATH にない状態で単体 EXE を起動、公開 ROM の指定起動と終了、展開先の削除 | 実機の画面・スピーカー・USB の確認は手動 |
 
-未対応の例には DSP-3 / 4、ST010 / 011 / 018、サテラビュー、スーファミターボ、スーパーゲームボーイがある。
+DSP-3 / 4 と ST010 / 011 は対応するファームウェアが必要。未対応の例には ST018、サテラビュー、スーファミターボ、スーパーゲームボーイがある。
 
 ## 再現手順
 
-Windows x64、PowerShell 7、JDK 25 で `./ci.ps1` を実行する。手元の市販 ROM とセーブは使わない。テスト対象は [HardwareSuite](src/test/scala/scsnes/HardwareSuite.scala)、[Cx4Suite](src/test/scala/scsnes/Cx4Suite.scala)、[Spc7110Suite](src/test/scala/scsnes/Spc7110Suite.scala)、[RomChecks](src/test/scala/scsnes/RomChecks.scala)、[HardwareChecks](src/test/scala/scsnes/HardwareChecks.scala)、[ChipChecks](src/test/scala/scsnes/ChipChecks.scala)、[UiProbe](src/test/scala/scsnes/UiProbe.scala) と [単体 EXE の検査](packaging/Test-Standalone.ps1) で確認できる。
+Windows x64、PowerShell 7、JDK 25 で `./ci.ps1` を実行する。手元の市販 ROM とセーブは使わない。テスト対象は [HardwareSuite](src/test/scala/scsnes/HardwareSuite.scala)、[NecSuite](src/test/scala/scsnes/NecSuite.scala)、[Cx4Suite](src/test/scala/scsnes/Cx4Suite.scala)、[Spc7110Suite](src/test/scala/scsnes/Spc7110Suite.scala)、[RomChecks](src/test/scala/scsnes/RomChecks.scala)、[HardwareChecks](src/test/scala/scsnes/HardwareChecks.scala)、[ChipChecks](src/test/scala/scsnes/ChipChecks.scala)、[UiProbe](src/test/scala/scsnes/UiProbe.scala) と [単体 EXE の検査](packaging/Test-Standalone.ps1) で確認できる。
 
 画面ハッシュはこの実装の目視確認済みの出力を基準にする。変更時には画像を見比べ、変更の理由を調べてから基準を更新する。S-DD1 のハッシュは固有のゲームデータを使わず、同一の人工入力を別途 [Snes9x のデコーダ](https://github.com/snes9xgit/snes9x/blob/master/sdd1emu.cpp) に渡して取得した。CI と製品には比較用デコーダを含めていない。
 

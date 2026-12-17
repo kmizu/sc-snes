@@ -11,7 +11,7 @@ enum Mapping(val header: Int):
   case HiROM extends Mapping(0xffc0)
   case ExHiROM extends Mapping(0x40ffc0)
 
-final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
+final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmwareDir: Option[Path]):
   private val h = mapping.header
   val title = new String(rom, h, 21, Charset.forName("Windows-31J")).trim
   val region = rom(h + 25) & 255
@@ -30,7 +30,21 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
   val dsp2 = chip == 5 && (rom(h+21) & 255) == 0x20
   val dsp1 = (chip == 3 && (rom(h+21) & 255) != 0x30) ||
     (chip == 5 && (rom(h+21) & 255) != 0x20 && rom(h+26) != 0xb2.toByte)
-  val supported = chip <= 2 || cx4 || spc7110 || rtc.nonEmpty || obc1 || sdd1 || superFx || sa1 || dsp1 || dsp2
+  val necBoard =
+    if dsp1 then Some(NecBoard.Dsp1)
+    else if dsp2 then Some(NecBoard.Dsp2)
+    else if chip == 5 && rom(h+26) == 0xb2.toByte then Some(NecBoard.Dsp3)
+    else if chip == 3 && (rom(h+21) & 255) == 0x30 then Some(NecBoard.Dsp4)
+    else if chip == 0xf6 && mapping == Mapping.LoROM then
+      Some(if rom.length > 0x80000 then NecBoard.St010 else NecBoard.St011)
+    else None
+  val necFirmware = for
+    board <- necBoard
+    dir <- firmwareDir
+    firmware <- NecFirmware.load(board,dir)
+  yield firmware
+  private val seta = necBoard.exists(_.seta)
+  val supported = necFirmware.nonEmpty || chip <= 2 || cx4 || spc7110 || rtc.nonEmpty || obc1 || sdd1 || superFx || sa1 || dsp1 || dsp2
   val hardware =
     if cx4 then "CX4"
     else if epson.nonEmpty then "SPC7110 + RTC-4513"
@@ -42,11 +56,13 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
     else if sa1 then "SA-1"
     else if dsp1 then "DSP-1"
     else if dsp2 then "DSP-2"
+    else if necBoard.nonEmpty then necBoard.get.file.toUpperCase(Locale.ROOT)
     else mapping.toString
   def clockDirty: Boolean = rtc.exists(_.dirty) || epson.exists(_.dirty)
-  val battery = spc7110 || rtc.nonEmpty || obc1 || chip == 2 || chip == 5 || chip == 0x15 || chip == 0x1a || chip == 0x35 || chip == 0x45
+  val battery = seta || spc7110 || rtc.nonEmpty || obc1 || chip == 2 || chip == 5 || chip == 0x15 || chip == 0x1a || chip == 0x35 || chip == 0x45
   private val exponent =
-    if obc1 || spc7110 then 3
+    if seta then 2
+    else if obc1 || spc7110 then 3
     else if superFx then
       val size = rom(h-3) & 255
       if rom(h+26) == 0x33 && size >= 5 && size <= 7 then size else 5
@@ -79,7 +95,7 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
 
   def ramIndex(bank: Int, low: Int): Int =
     val b = bank & 127
-    if ram.isEmpty || spc7110 || obc1 || sdd1 then -1
+    if ram.isEmpty || seta || spc7110 || obc1 || sdd1 then -1
     else if mapping == Mapping.LoROM && b >= 0x70 && low < 0x8000 then
       ((b << 15) | low) & (ram.length - 1)
     else if mapping != Mapping.LoROM && b >= 32 && b < 64 && low >= 0x6000 && low < 0x8000 then
@@ -126,7 +142,8 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
 object Cartridge:
   private val limit = 8 * 1024 * 1024 + 512
   private def supported(s: String) = s.endsWith(".smc") || s.endsWith(".sfc") || s.endsWith(".fig")
-  def load(file: Path): Cartridge =
+  def load(file: Path): Cartridge = load(file,NecFirmware.home)
+  def load(file: Path,firmwareDir: Path): Cartridge =
     val name = file.getFileName.toString.toLowerCase(Locale.ROOT)
     val input = Files.newInputStream(file)
     try
@@ -137,12 +154,13 @@ object Cartridge:
           while entry != null && (entry.isDirectory || !supported(entry.getName.toLowerCase(Locale.ROOT))) do
             entry = zip.getNextEntry
           require(entry != null, "ZIP")
-          parse(zip.readNBytes(limit + 1))
+          parse(zip.readNBytes(limit + 1),Some(firmwareDir))
         finally zip.close()
-      else parse(input.readNBytes(limit + 1))
+      else parse(input.readNBytes(limit + 1),Some(firmwareDir))
     finally input.close()
 
-  def parse(bytes: Array[Byte]): Cartridge =
+  def parse(bytes: Array[Byte]): Cartridge = parse(bytes,None)
+  private def parse(bytes: Array[Byte],firmwareDir: Option[Path]): Cartridge =
     require(bytes.length <= limit, "ROM > 8 MiB")
     val data = if bytes.length % 8192 == 512 then bytes.drop(512) else bytes
     require(data.length >= 32768 && data.length % 8192 == 0, "ROM size")
@@ -163,4 +181,4 @@ object Cartridge:
       s
     val selected = Mapping.values.filter(_.header + 64 <= data.length).maxBy(score)
     require(score(selected) > 0, "ROM header / RESET")
-    new Cartridge(data, selected)
+    new Cartridge(data,selected,firmwareDir)

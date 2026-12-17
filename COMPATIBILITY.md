@@ -28,6 +28,8 @@
 
 DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。
 
+[SM83 の命令検査](src/test/scala/scsnes/Sm83Checks.scala) は [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83/tree/f9c30210245dd691661db39f5ace022c465ecc2f) の命令 500 種 × 1,000 件で、レジスタ・フラグ・PC・SP・IME、メモリの結果と M サイクルごとの読み書きの方向、アドレス、データを比較する。フラットな 64 KiB メモリでのテストで、STOP と HALT には休止中の 2 サイクルも含む。比較データは実機の測定値ではない。STOP からの復帰、EI 後の割り込み、RETI は別の連続実行テストで検査する。
+
 [スーパーゲームボーイの単体テスト](src/test/scala/scsnes/SgbSuite.scala) では独自の 65C816 プログラムが GB 側をリセットから解放し、ICD2 の $7800 から WRAM に 320 バイトずつ転送した後、垂直帰線期間に VRAM を更新する。SM83 のプログラムが読み取った入力はセーブデータで照合する。[公開診断の検査](src/test/scala/scsnes/SgbChecks.scala) では合格表示を目視した 256×224 の画面を基準にし、`mem_timing-2` と `dmg_sound` は診断 ROM 自身が RAM に書いた結果も検査する。音源 12 項目は CPU から観測できる振る舞いを検査する。アナログ波形の一致は検査しない。
 
 設計の参考にした資料は [Fullsnes の ICD2](https://problemkaputt.de/fullsnes.htm)、[Pan Docs の命令表](https://github.com/gbdev/pandocs/blob/master/src/CPU_Instruction_Set.md)、[SGB のコマンド送信](https://github.com/gbdev/pandocs/blob/master/src/SGB_Command_Packet.md)、[起動時の状態](https://github.com/gbdev/pandocs/blob/master/src/Power_Up_Sequence.md)、[音源の詳細](https://github.com/gbdev/pandocs/blob/master/src/Audio_details.md)、[SameBoy のヘッダ送信処理](https://github.com/LIJI32/SameBoy/blob/master/BootROMs/sgb_boot.asm)。ホスト側の内蔵プログラムと GB 側の処理は Scala 3 で実装し、市販ファームウェアを同梱しない。

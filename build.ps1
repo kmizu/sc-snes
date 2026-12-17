@@ -71,6 +71,8 @@ try {
             $hash,$relative = $line -split '  ',2
             Get-CheckedRomFile "$base/$relative" "$path/$($relative.Replace('/','-'))" $hash
         }
+        Get-CheckedRomFile 'https://codeload.github.com/SingleStepTests/sm83/zip/f9c30210245dd691661db39f5ace022c465ecc2f' "$path/sm83.zip" '0A492D69B69CFF0D440C9F795A6528C9374A4B771465FBBF42606C98492AB2F2'
+        $tasks += 'Test / runMain scsnes.Sm83Checks'
         $tasks += 'Test / runMain scsnes.SgbChecks'
         $path = Join-Path $romdir 'ppu'
         New-Item -ItemType Directory -Path $path -Force | Out-Null

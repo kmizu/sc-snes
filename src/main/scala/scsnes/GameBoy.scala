@@ -36,7 +36,7 @@ private[scsnes] final class GameBoy(media: GbMedia,val link: Icd2, report: Int =
     val current = link.buttons & 15
     if (previousJoy & ~current) != 0 then
       mem(0xff0f) |= 16
-      cpu.stopped = false
+      cpu.wake()
     previousJoy = current
   def cycle(): Unit =
     clocks += 4

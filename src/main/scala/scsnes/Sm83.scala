@@ -127,7 +127,6 @@ private[scsnes] final class Sm83(bus: GbBus):
             write(dest,sp)
             write(dest+1,sp >> 8)
           else if y == 2 then
-            pc = (pc+1) & 65535
             stopped = true
           else if y >= 3 then
             val d = byte().toByte
@@ -224,13 +223,20 @@ private[scsnes] final class Sm83(bus: GbBus):
         case 6 => alu(y,byte())
         case _ => push(pc); pc = y << 3
 
+  // While STOP holds the core the address points to the padding byte.
+  // Skip that byte on the way back to the instruction stream.
+  def wake(): Unit =
+    if stopped then
+      stopped = false
+      pc = (pc+1) & 65535
+
   def step(): Unit =
     val request = bus.pending
     if locked || (stopped || halted) && request == 0 then
       bus.cycle()
       return
     halted = false
-    stopped = false
+    wake()
     if ime && request != 0 then
       ime = false
       enable = false

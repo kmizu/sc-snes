@@ -230,6 +230,38 @@ class SgbSuite extends munit.FunSuite:
     }
   }
 
+  test("STOP wake consumes padding, EI defers a pending interrupt and RETI restores the PC") {
+    val bytes = rom()
+    code(bytes,0x100,0x10,0,0xfb,0x3e,0xa5,0x18,0xfe)
+    code(bytes,0x40,0xd9)
+    val link = new Icd2
+    val gb = new GameBoy(new GbMedia(bytes),link)
+    val cpu = gb.cpu
+    gb.write(0xff00,16)
+    cpu.step()
+    cpu.step()
+    assert(cpu.stopped)
+    assertEquals(cpu.pc,0x101)
+    link.write(0x6004,0xef)
+    cpu.step()
+    assert(!cpu.stopped)
+    assertEquals(cpu.pc,0x102)
+    gb.write(0xffff,1)
+    gb.write(0xff0f,1)
+    cpu.step()
+    assert(!cpu.ime)
+    cpu.step()
+    assertEquals(cpu.r(7),0xa5)
+    val start = gb.clocks
+    cpu.step()
+    assertEquals(gb.clocks-start,20L)
+    assertEquals(cpu.pc,0x40)
+    assertEquals(gb.pending,0)
+    cpu.step()
+    assertEquals(cpu.pc,0x105)
+    assert(cpu.ime)
+  }
+
   test("reject unsupported GB hardware explicitly") {
     val bytes = rom()
     bytes(0x143) = 0xc0.toByte

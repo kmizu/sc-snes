@@ -5,7 +5,7 @@ The emulator core in sc-snes is implemented in Scala. It uses no external emulat
 | Component | Purpose | Source and notices |
 | --- | --- | --- |
 | Scala 3.8.4 | Language and runtime | [scala/scala3](https://github.com/scala/scala3/tree/3.8.4), Apache 2.0, licenses/Scala.txt |
-| OpenJFX 25.0.2 | JavaFX controls and graphics | [OpenJFX](https://openjfx.io/), [source](https://github.com/openjdk/jfx25u), GPLv2 with Classpath Exception, licenses/OpenJFX.txt |
+| OpenJFX 25.0.5 | JavaFX controls and graphics | [OpenJFX](https://openjfx.io/), [source](https://github.com/openjdk/jfx25u), GPLv2 with Classpath Exception, licenses/OpenJFX.txt |
 | JNA 5.17.0 | SDL calls | [JNA](https://github.com/java-native-access/jna/tree/5.17.0), Apache 2.0 option, licenses/JNA.txt and licenses/Scala.txt (Apache 2.0 text) |
 | SDL 2.32.10 | Joystick / controller input | [Windows x64 release](https://github.com/libsdl-org/SDL/releases/tag/release-2.32.10), zlib, native/SDL.txt and native/README-SDL.txt |
 

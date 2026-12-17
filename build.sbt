@@ -14,7 +14,7 @@ Compile / run / javaOptions += "-Dscsnes.native=" + (baseDirectory.value / "nati
 Test / javaOptions += "-Dscsnes.native=" + (baseDirectory.value / "native").getAbsolutePath
 
 libraryDependencies ++= Seq("base", "graphics", "controls").map { m =>
-  "org.openjfx" % ("javafx-" + m) % "25.0.2" classifier "win"
+  "org.openjfx" % ("javafx-" + m) % "25.0.5" classifier "win"
 } ++ Seq(
   "net.java.dev.jna" % "jna" % "5.17.0",
   "com.google.code.gson" % "gson" % "2.13.2" % Test,

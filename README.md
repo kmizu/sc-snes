@@ -123,7 +123,7 @@ Windows x64、JDK 25、PowerShell 7 を使用。初回は Maven Central から s
 
 - `assets/` にアプリの ICO と Web 用の favicon.ico、favicon.png、Apple Touch Icon、192・512 px の PNG を収録。`Brand.scala` の共通ピクセル図案から `sbt "Test / runMain scsnes.ExportIcons"` で再生成できる。
 
-sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設定は Scala 3.8.4、OpenJFX 25.0.2。ライブラリと技術資料は [THIRD-PARTY.md](THIRD-PARTY.md) を参照。
+sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設定は Scala 3.8.4、OpenJFX 25.0.5。ライブラリと技術資料は [THIRD-PARTY.md](THIRD-PARTY.md) を参照。
 
 | 確認対象 | この環境での結果 |
 | --- | --- |

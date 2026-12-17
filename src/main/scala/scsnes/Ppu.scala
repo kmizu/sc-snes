@@ -8,7 +8,10 @@ final class Ppu(pal: Boolean):
   val oam = new Array[Int](544)
   val r = new Array[Int](64)
   r(0) = 128
-  val pixels = Array.fill(512*478)(0xff000000)
+  private val progressive = Array.fill(512*478)(0xff000000)
+  private lazy val woven = Array.fill(512*478)(0xff000000)
+  private var tallFrame, previousTall = false
+  def pixels: Array[Int] = if tallFrame then woven else progressive
   private var vm, buffer, cg, cgLow, oamLow, oa, original, scrollLatch, m7Latch, fixed = 0
   private var h, v = 0
   private val objects = new PpuObjects(r,oam,vram)
@@ -30,7 +33,10 @@ final class Ppu(pal: Boolean):
   def interlacedTiming: Boolean = (r(51) & 1) != 0
   def oddField: Boolean = field != 0
   def interlace: Boolean = hires && interlacedTiming
-  def rows: Int = if interlace then 2*height else height
+  private var renderedHeight = 0
+  def rows: Int =
+    val visible = if renderedHeight == 0 then height else renderedHeight
+    if tallFrame then 2*visible else visible
   // Zero-based line at which the shared vertical mosaic counter reloads.
   private var mosaicStart = 0
   private def mosaicRow(line: Int): Int =
@@ -40,6 +46,9 @@ final class Ppu(pal: Boolean):
   def beginFrame(): Unit =
     mosaicStart = 0
     wideFrame = false
+    previousTall = tallFrame
+    tallFrame = false
+    renderedHeight = 0
     scanY = -1
     objects.beginFrame()
     field ^= 1
@@ -357,7 +366,7 @@ final class Ppu(pal: Boolean):
   // Physical coordinates are always 256 dots wide. A high resolution
   // segment promotes every pixel emitted so far, including this line.
   private def span(line: Int,left: Int,right: Int,render: Boolean,fetch: Boolean): Unit =
-    val start = 512*(if interlace then line*2+field else line)
+    if render then renderedHeight = height
     val high = lineWidth == 512
     if render && !wideFrame && high then
       wideFrame = true
@@ -365,14 +374,27 @@ final class Ppu(pal: Boolean):
       while y < line do
         doubleLine(512*y,256)
         y += 1
-      doubleLine(start,left)
+      doubleLine(512*line,left)
+    // Once a field contains interlaced video, every subsequent segment
+    // belongs to that same parity, even if HDMA switches back to low res.
+    // Width promotion above has already expanded the prefix to 512 dots.
+    if render && interlace && !tallFrame then
+      if !previousTall then java.util.Arrays.fill(woven,0xff000000)
+      var y = 0
+      while y < line do
+        System.arraycopy(progressive,512*y,woven,512*(2*y+field),512)
+        y += 1
+      if left > 0 then System.arraycopy(progressive,512*line,woven,512*(2*line+field),left*2)
+      tallFrame = true
+    val start = 512*(if tallFrame then line*2+field else line)
+    val output = pixels
     if left == 0 || (r(0) & 128) != 0 then
       priorClip = false
       priorMath = false
     if (r(0) & 128) != 0 then
       if render then
         val scale = if wideFrame then 2 else 1
-        java.util.Arrays.fill(pixels,start+left*scale,start+right*scale,0xff000000)
+        java.util.Arrays.fill(output,start+left*scale,start+right*scale,0xff000000)
       return
     val priority = mode match
       case 0 | 1 => normal
@@ -400,9 +422,9 @@ final class Ppu(pal: Boolean):
       val pixel = colors(combine(x))
       if render then
         if wideFrame && !high then
-          pixels(start+2*x) = pixel
-          pixels(start+2*x+1) = pixel
-        else pixels(start+x) = pixel
+          output(start+2*x) = pixel
+          output(start+2*x+1) = pixel
+        else output(start+x) = pixel
       x += 1
 
   private def selectLine(y: Int): Unit =

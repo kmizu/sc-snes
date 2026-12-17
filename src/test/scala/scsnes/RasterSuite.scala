@@ -42,6 +42,44 @@ class RasterSuite extends munit.FunSuite:
     p.palette(1) = 31 << 10
     java.util.Arrays.fill(p.vram,0,8,255)
 
+  test("Vblank SETINI writes leave the completed field dimensions intact"):
+    for overscan <- Seq(0,4); mode <- Seq(0,5,6) do
+      val p = display()
+      p.write(5,mode)
+      p.write(51,overscan | 1)
+      val lines = if overscan == 0 then 224 else 239
+      for y <- 1 to lines do p.finish(y,true)
+      p.write(51,overscan ^ 4)
+      p.write(5,0)
+      assertEquals(p.rows,if mode == 0 then lines else lines*2)
+      assertEquals(p.width,if mode == 0 then 256 else 512)
+
+  test("Mixed interlace preserves both fields and the prefix across BGMODE changes"):
+    for mode <- Seq(5,6) do
+      val p = display()
+      for field <- 0 to 1 do
+        if field == 1 then p.beginFrame()
+        p.write(51,1)
+        p.palette(0) = if field == 0 then 31 else 31 << 10
+        p.finish(1,true)
+        p.writeAt(5,mode,53,2,true,0)
+        p.palette(0) = 31 << 5
+        p.writeAt(5,0,149,2,true,0)
+        p.palette(0) = if field == 0 then 31 << 10 else 31
+        p.finish(2,true)
+        p.finish(3,true)
+        p.write(51,0)
+        assertEquals((p.width,p.rows),(512,448))
+      for field <- 0 to 1; x <- 0 until 512 do
+        val first = if field == 0 then red else blue
+        val last = if field == 0 then blue else red
+        assertEquals(p.pixels(field*512+x),first)
+        assertEquals(p.pixels((field+2)*512+x),if x < 64 then first else if x < 256 then 0xff00ff00 else last)
+        assertEquals(p.pixels((field+4)*512+x),last)
+      p.beginFrame()
+      p.finish(1,true)
+      assertEquals((p.width,p.rows),(256,224))
+
   test("Switching pseudo-hires twice preserves the line prefix and all previous lines"):
     val p = display()
     bg(p)

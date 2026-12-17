@@ -56,16 +56,23 @@ final class Cpu(bus: Bus):
   private def imm(mask: Int): Int = if mask == 255 then next() else next() | (next() << 8)
   private def abs() = imm(65535)
   private def longAddr() = abs() | (next() << 16)
-  private def load(addr: Int, mask: Int) = if mask == 255 then rd(addr) else word(addr)
+  // Direct page and stack-relative data stay in bank zero. Indirect
+  // operands use their resolved bank and may carry into the next one.
+  private def highData(addr: Int): Int =
+    val mode = opcode & 31
+    if mode == 3 || (mode & 15) >= 4 && (mode & 15) <= 6 then (addr+1) & 65535
+    else addr+1
+  private def load(addr: Int, mask: Int) =
+    if mask == 255 then rd(addr) else rd(addr) | (rd(highData(addr)) << 8)
   private def store(addr: Int, v: Int, mask: Int): Unit =
     wr(addr, v)
-    if mask == 65535 then wr(addr+1, v >> 8)
+    if mask == 65535 then wr(highData(addr), v >> 8)
   // Unlike a normal store, the low byte commits last on a memory ALU cycle.
   private def writeModified(at: Int,v: Int,mask: Int): Unit =
     bus.idle()
     if mask == 65535 then
       cycles += 2
-      wr(at+1,v >> 8)
+      wr(highData(at),v >> 8)
     wr(at,v)
   private def stack(v: Int): Int = if emulation then 0x100 | (v & 255) else v & 65535
   private def push(v: Int): Unit =
@@ -92,9 +99,12 @@ final class Cpu(bus: Bus):
     p = (p | I) & ~D
     pc = word(vector)
 
-  private def direct(index: Int = 0): Int =
-    val offset = next() + index
-    if (dp & 255) != 0 then cycles += 1
+  private def direct(index: Int = -1): Int =
+    val offset = next() + index.max(0)
+    if (dp & 255) != 0 then
+      cycles += 1
+      bus.idle()
+    if index >= 0 then bus.idle()
     if emulation && (dp & 255) == 0 then dp | (offset & 255)
     else (dp + offset) & 65535
   private def pointer(d: Int): Int =
@@ -104,7 +114,10 @@ final class Cpu(bus: Bus):
     val d = direct()
     bankWord(d) | (rd((d+2) & 65535) << 16)
   private def indexed(base: Int, index: Int, writing: Boolean): Int =
-    if !writing && (!has(X) || (base & 255) + index > 255) then cycles += 1
+    if writing then bus.idle()
+    else if !has(X) || (base & 255) + index > 255 then
+      cycles += 1
+      bus.idle()
     base + index
   private def address(mode: Int, writing: Boolean): Int = mode match
     case 1  =>
@@ -112,14 +125,20 @@ final class Cpu(bus: Bus):
       // (dp,X) wraps the high pointer byte within the page even for unaligned D in E mode.
       if emulation then db | rd(d) | (rd((d & 0xff00) | ((d+1) & 255)) << 8)
       else db | bankWord(d)
-    case 3  => (s + next()) & 65535
+    case 3 | 19 =>
+      val at = (s + next()) & 65535
+      bus.idle()
+      if mode == 3 then at
+      else
+        val ptr = bankWord(at)
+        bus.idle()
+        (db | ptr) + y
     case 5  => direct()
     case 7  => indirectLong()
     case 13 => db | abs()
     case 15 => longAddr()
     case 17 => indexed(db | pointer(direct()), y, writing)
     case 18 => db | pointer(direct())
-    case 19 => (db | bankWord((s + next()) & 65535)) + y
     case 21 => direct(x)
     case 23 => indirectLong() + y
     case 25 => indexed(db | abs(), y, writing)
@@ -253,7 +272,6 @@ final class Cpu(bus: Bus):
       branch(has(f) == ((op & 32) != 0))
     else if (op & 7) == 6 && group != 4 && group != 5 then
       val at = address(mode-1,true)
-      if mode >= 16 then bus.idle()
       val v = modify(group,load(at,m),m)
       writeModified(at,v,m)
     else op match

@@ -181,6 +181,75 @@ class RasterSuite extends munit.FunSuite:
     p.writeAt(4,5,40,0,false,0)
     assertEquals(p.oam(541),5)
 
+  test("OBSEL 6 and 7 select the correct rectangular OBJ rows in both fields"):
+    for size <- Seq(6,7); large <- Seq(false,true); interlace <- Seq(false,true); flip <- Seq(false,true) do
+      val p = sprite()
+      p.write(1,size << 5)
+      p.write(51,if interlace then 2 else 0)
+      p.oam(15) = if flip then 128 else 0
+      p.oam(512) = if large then 128 else 0
+      val width = if large then 32 else 16
+      val height = if large then (if size == 6 then 64 else 32) else if interlace then 16 else 32
+      // The single lit pixel per row encodes its position within a square.
+      for row <- 0 until 64 do
+        val tile = 16*(row/8)+(row%width)/8
+        p.vram(tile*16+row%8) = 128 >> (row%8)
+      for field <- 0 to 1 do
+        if field == 1 then p.beginFrame()
+        for line <- 0 to 64 do
+          p.draw(line)
+          val row = if interlace then 2*line+field else line
+          val lit = if flip then width-1-row%width else row%width
+          for x <- 0 to width do
+            val expected = if row < height && x == lit then blue else red
+            assertEquals(p.pixels(line*512+30+x),expected,
+              s"size=$size large=$large interlace=$interlace flip=$flip field=$field line=$line x=$x")
+
+  test("Short interlaced OBJ rows stop contributing to both overflow flags on skipped frames"):
+    for size <- Seq(6,7); y <- Seq(0,252); dy <- Seq(7,8) do
+      val p = display()
+      p.write(1,size << 5)
+      p.write(51,2)
+      for n <- 0 until 128 do p.oam(4*n+1) = if n < 33 then y else 128
+      val line = (y+dy)&255
+      val flags = p.readAt(62,339,line,0,true,false) & 192
+      assertEquals(flags,if dy == 7 then 192 else 0,s"size=$size y=$y dy=$dy")
+
+  test("OBJ priority rotation wraps from 127 to 0 and preserves transparent holes"):
+    for rotate <- Seq(false,true) do
+      val p = display()
+      for n <- 1 until 127 do p.oam(4*n+1) = 128
+      p.write(44,16)
+      p.write(2,254)
+      p.write(3,if rotate then 128 else 0)
+      p.palette(129) = 31 << 10
+      p.palette(130) = 31 << 5
+      p.oam(3) = 48 // Higher OBJ-to-BG priority must not change OBJ-to-OBJ order.
+      p.oam(510) = 1
+      p.vram(0) = 255
+      p.vram(16) = 0x8000
+      p.draw(0)
+      assertEquals(p.pixels(0),if rotate then 0xff00ff00 else blue)
+      assertEquals(p.pixels(1),blue)
+
+  test("Only X=-256 consumes fetch slots when a 16-pixel OBJ is entirely off the left edge"):
+    for left <- Seq(-256,-255,-16,-15) do
+      val p = display()
+      p.write(1,3 << 5)
+      p.write(44,16)
+      p.palette(129) = 31 << 10
+      p.vram(0) = 255
+      p.oam(0) = 80
+      for n <- 1 until 128 do
+        if n <= 17 then
+          p.oam(n*4) = left & 255
+          p.oam(512+n/4) |= 1 << (2*(n%4))
+        else p.oam(4*n+1) = 128
+      p.draw(0)
+      // Seventeen invisible pairs exhaust all 34 slots before OBJ 0.
+      assertEquals(p.read(62,339,0,0) & 192,if left == -256 then 128 else 0)
+      assertEquals(p.pixels(80),if left == -256 then red else blue)
+
   test("Range and time overflow are observable at different phases without rendering"):
     val p = display()
     p.write(1,3 << 5)

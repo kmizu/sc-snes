@@ -38,9 +38,14 @@ private[scsnes] final class PpuObjects(r: Array[Int],oam: Array[Int],vram: Array
     val size = r(1) >> 5
     val large = (bits >> 1) & 1
     val w = widths(2*size+large)
-    val h = if size == 6 && large == 1 then 64 else if size >= 6 && large == 0 then 32 else w
+    val interlace = (r(51) >> 1) & 1
+    // OBSEL 6/7 small objects lose their lower square in OBJ interlace
+    // before the source rows are split between the two fields.
+    val h = if size == 6 && large == 1 then 64
+            else if size >= 6 && large == 0 && interlace == 0 then 32
+            else w
     val dy = (y-oam(4*n+1)) & 255
-    if dy < (h >> ((r(51) >> 1) & 1)) && (x == -256 || x+w > 0) then
+    if dy < (h >> interlace) && (x == -256 || x+w > 0) then
       latch = n
       if count < 32 then selected(count) = n else status |= 64
       count += 1

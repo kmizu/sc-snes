@@ -89,6 +89,73 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals((3 to 6).map(y => p.pixels(y*512) & 0xffffff),Seq(0xff0000,0xff0000,0xff0000,0))
   }
 
+  test("Mosaic holds the first tile pixel across a mid-block character base change") {
+    for mode <- 0 to 6; pseudo <- Seq(false,true); transparent <- Seq(false,true) do
+      val p = new Ppu(false)
+      p.write(0,15)
+      p.write(5,mode)
+      p.write(6,0x71)
+      p.write(11,1)
+      p.write(44,1)
+      p.write(45,1)
+      if pseudo then p.write(51,8)
+      p.palette(1) = 31
+      p.palette(2) = 31 << 5
+      for i <- (if mode >= 5 then Seq(1,17) else Seq(1)) do
+        p.vram(0x1000+i) = if transparent then 0 else 255
+        p.vram(0x2000+i) = 0xff00
+      // Only the first three dots have been emitted when BG12NBA changes.
+      p.writeAt(11,2,24,1,true,1)
+      p.finish(1,true)
+      val scale = if pseudo || mode >= 5 then 2 else 1
+      val first = if transparent then 0 else 0xff0000
+      assertEquals(p.pixels.take(9*scale).map(_ & 0xffffff).toList,
+        List.fill(8*scale)(first) ++ List.fill(scale)(0xff00),s"mode=$mode pseudo=$pseudo")
+  }
+
+  test("Mosaic keeps the CGRAM bus index but accepts palette changes on skipped and drawn lines") {
+    for render <- Seq(false,true) do
+      val p = new Ppu(false)
+      p.write(0,15)
+      p.write(6,0x71)
+      p.write(11,1)
+      p.write(44,1)
+      p.palette(1) = 31
+      p.palette(2) = 31 << 5
+      p.vram(0x1001) = 255
+      p.vram(0x2001) = 0xff00
+      p.writeAt(11,2,24,1,render,1)
+      assertEquals(p.readAt(59,25,1,0,true,render),31)
+      p.write(33,0)
+      p.writeAt(34,0,26,1,render,0)
+      p.writeAt(34,124,27,1,render,0)
+      assertEquals(p.palette(1),0x7c00)
+      assertEquals(p.palette(2),0x03e0)
+      p.finish(1,render)
+      if render then
+        assertEquals(p.pixels.take(9).map(_ & 0xffffff).toList,
+          List.fill(6)(0xff0000) ++ List(255,255,0xff00))
+  }
+
+  test("Mode 7 mosaic retains the sampled texel across horizontal flip for BG1 and EXTBG") {
+    for bg <- Seq(1,2) do
+      val p = new Ppu(false)
+      p.write(0,15)
+      p.write(5,7)
+      p.write(6,0x70 | bg)
+      p.write(51,64)
+      p.write(44,bg)
+      p.write(27,0)
+      p.write(27,1)
+      p.palette(1) = 31
+      p.palette(2) = 31 << 5
+      p.vram(0) = 0x100
+      p.vram(7) = 0x200
+      p.writeAt(26,1,24,1,true,0)
+      p.finish(1,true)
+      assertEquals(p.pixels.take(9).map(_ & 0xffffff).toList,List.fill(8)(0xff0000) :+ 0xff00)
+  }
+
   test("High resolution mosaic counts pairs of screen pixels") {
     for mode <- Seq(5,6) do
       val p = new Ppu(false)

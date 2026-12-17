@@ -41,6 +41,10 @@ final class Ppu(pal: Boolean):
     if tallFrame then 2*visible else visible
   // Zero-based line at which the shared vertical mosaic counter reloads.
   private var mosaicStart = 0
+  // Keep the sampled index (including transparency), not the final RGB.
+  // Windows, CGRAM and color math still act on each emitted dot.
+  private val heldPixel = new Array[Int](4)
+  private val heldUntil = new Array[Int](4)
   private def mosaicRow(line: Int): Int =
     val size = (r(6) >> 4)+1
     if line < mosaicStart then mosaicStart-size else line-(line-mosaicStart)%size
@@ -126,6 +130,8 @@ final class Ppu(pal: Boolean):
 
   def write(reg: Int, data: Int, y: Int = 0, x: Int = 0): Unit =
     if reg == 0 && (r(0) & 128) != 0 && y == height+1 then oa = original
+    if (reg == 5 && (data & 7) != mode) || (reg == 6 && data != r(6)) then
+      java.util.Arrays.fill(heldUntil,0)
     if reg == 6 && (data & 15) != 0 then
       if (r(6) & 15) == 0 || y == 0 then mosaicStart = y+(data >> 4)+1
       else if (r(6) >> 4) != (data >> 4) && y > mosaicStart then
@@ -235,10 +241,7 @@ final class Ppu(pal: Boolean):
     val hori = sx(bg) * scale
     val fine = sx(bg) & 7
     val offsetShift = if (r(5) & 64) != 0 then 4 else 3
-    var x = from
-    while x < end do
-      val col = x/stride
-      val screenX = col-col%mosaic
+    def sampleTile(screenX: Int): Int =
       var px = screenX+hori
       var py = y+sy(bg)
       if off && screenX + fine*scale >= 8*scale then
@@ -263,7 +266,22 @@ final class Ppu(pal: Boolean):
                     else (if mode == 0 then bg*32 else 0) + (p << depth) + c
         val hi = (tile >> 13) & 1
         val rank = if bg == 2 && (r(5) & 15) == 9 && hi == 1 then 13 else priority(bg*2+hi)
-        val pixel = (rank << 20) | (bg << 16) | color
+        (rank << 20) | (bg << 16) | color
+      else 0
+
+    var x = from
+    while x < end do
+      val col = x/stride
+      val pixel =
+        if mosaic == 1 then sampleTile(col)
+        else
+          val dot = col/scale
+          if dot >= heldUntil(bg) then
+            val start = col-col%mosaic
+            heldPixel(bg) = sampleTile(start)
+            heldUntil(bg) = (start+mosaic)/scale
+          heldPixel(bg)
+      if pixel != 0 then
         plot(bg,x,pixel)
         if stride == 2 then plot(bg,x+1,pixel)
       x += stride
@@ -295,12 +313,25 @@ final class Ppu(pal: Boolean):
     var x = from
     while x < end do
       val col = if lineWidth == 512 then x/2 else x
-      val mx = col-col%size
-      val c = sample(mx)
+      val c =
+        if size == 1 then sample(col)
+        else
+          if col >= heldUntil(0) then
+            val mx = col-col%size
+            heldPixel(0) = sample(mx)
+            heldUntil(0) = mx+size
+          heldPixel(0)
       if c != 0 then plot(0,x,(priority(0) << 20) | (if (r(48) & 1) != 0 then 0x8000 | direct(c,0) else c))
       if (r(51) & 64) != 0 then
-        val ex = col-col%extSize
-        val e = if ex == mx then c else sample(ex)
+        val e =
+          if extSize == size then c
+          else if extSize == 1 then sample(col)
+          else
+            if col >= heldUntil(1) then
+              val ex = col-col%extSize
+              heldPixel(1) = sample(ex)
+              heldUntil(1) = ex+extSize
+            heldPixel(1)
         if (e & 127) != 0 then plot(1,x,(priority(2+(e >> 7)) << 20) | 65536 | (e & 127))
       x += 1
 
@@ -399,6 +430,7 @@ final class Ppu(pal: Boolean):
     val start = 512*(if tallFrame then line*2+field else line)
     val output = pixels
     if left == 0 || (r(0) & 128) != 0 then
+      java.util.Arrays.fill(heldUntil,0)
       priorClip = false
       priorMath = false
     if (r(0) & 128) != 0 then
@@ -423,7 +455,7 @@ final class Ppu(pal: Boolean):
       var bg = 0
       while bg < 4 do
         val depth = depths(mode)(bg)
-        if depth > 0 && (enabled & (1 << bg)) != 0 then background(bg,line,depth,priority,from,end)
+        if depth > 0 && ((enabled | r(6)) & (1 << bg)) != 0 then background(bg,line,depth,priority,from,end)
         bg += 1
     if drawObj then sprites(line,priority,from,end)
     val colors = Ppu.colors(r(0) & 15)
@@ -441,14 +473,18 @@ final class Ppu(pal: Boolean):
     if scanY != y then
       scanY = y
       cursor = 0
+      java.util.Arrays.fill(heldUntil,0)
       paletteBus = 0
 
   private def advanceDisplay(y: Int,end: Int,render: Boolean,fetch: Boolean): Unit =
     if y <= 0 || y > height then return
     selectLine(y)
     if end > cursor then
-      val start = if !render && fetch then end-1 else cursor
-      span(y-1,start,end,render,fetch)
+      // Even a skipped raster segment can latch a mosaic pixel that drives
+      // a later CGRAM access. Only its final group survives the write.
+      val sample = fetch || (!render && end < 256 && (r(6) & 15) != 0)
+      val start = if !render && sample then end-1 else cursor
+      span(y-1,start,end,render,sample)
       cursor = end
     else if !render && fetch && end > 0 then
       span(y-1,end-1,end,false,true)

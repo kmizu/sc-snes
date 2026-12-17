@@ -4,7 +4,7 @@
 
 | 対象 | CI で確認する動作 | 残る制限 |
 | --- | --- | --- |
-| 65C816 | gilyon の full と basic が最終番号で Success。モード切替、リセット、実行幅を単体検査。IRQ / NMI の診断 9 本で最終分岐と画面の色を照合。TSC のスタック転送とフラグ、[スタック命令と NMI・RTI のバス順序](src/test/scala/scsnes/StackCyclesSuite.scala) を検査 | 一部の命令内のバスサイクル、DMA や停止中の割り込み受付、リセット時の未初期化 RAM とスタックの状態 |
+| 65C816 | [単命令検査](src/test/scala/scsnes/CpuChecks.scala) 256 命令・両モード、WDM の無効バス、gilyon の full と basic が最終番号で Success。モード切替、リセット、実行幅を単体検査。IRQ / NMI の診断 9 本で最終分岐と画面の色を照合。TSC のスタック転送とフラグ、[スタック命令と NMI・RTI のバス順序](src/test/scala/scsnes/StackCyclesSuite.scala) を検査 | 一部の命令内のバスサイクル、DMA や停止中の割り込み受付、リセット時の未初期化 RAM とスタックの状態 |
 | バス、DMA、HDMA | VRAM 転送、A バスと WRAM のアクセス制限、乗算 8 サイクルと除算 16 サイクルの途中経過、[Multest](https://github.com/bbbradsmith/SNES_stuff/tree/3143bc8cf2b56dc28c6ffad7fe42fbc0eccb8f85/multest) の乗除算各 917,504 組、直接・間接 HDMA の走査線別出力、途中で有効になる HDMA、通常 DMA のフィールドをまたぐ進行と HDMA による中断 | 命令内の内部サイクル位置、同じチャンネルの競合、特殊チップとのバス共有には近似が残る。乗除算 ROM は第 1 入力を 0 から 5,081 刻みで 16 ビットに収めた最初の 14 通りに限定し、第 2 入力は全 65,536 通りを検査する |
 | NTSC / PAL | 通常・インターレースのフィールド長、短い走査線と長い走査線、水平位置 323・327 のドット長、音声サンプル数 | フィールド途中での切替、CPU の命令内でカウンタを読み取る時刻 |
 | PPU | PPU1 / PPU2 個別のオープンバス、表示中の VRAM アクセス制限、OAM と CGRAM の独立したラッチ、BG、OBJ の枚数とタイル数の制限、色演算、ウィンドウ、Mode 7、EXTBG の独立した水平モザイク、走査途中の垂直モザイク開始、Mode 5 / 6 のモザイク幅、高解像度と疑似高解像度の副画面色演算、512×478 の回帰、走査線途中の 256 / 512 切替、Mode 2 / 4 / 6 のタイル単位スクロール、前の行での OBJ 選択とタイル読み出し、表示中の OAM と CGRAM のアドレス競合 | 各レジスタの反映遅延、バス競合の境界、機種別の輝度変化、高解像度の先頭画素、モザイク・オフセットの一部 |
@@ -101,3 +101,5 @@ ARMv3 の演算テストは疑似乱数で構成した 4,096 命令を [Unicorn]
 SPC7110 の比較値も同じ方法で [Snes9x の SPC7110 デコーダ](https://github.com/snes9xgit/snes9x/blob/2971061cf07fdc6fc7d18883edf4e648eb16a6d2/spc7110dec.cpp) から取得した。レジスタの動作は [実装間で解釈が異なる点](https://github.com/gufranco/snes-spc7110-python/blob/main/OPEN-QUESTIONS.md) を確認し、行指定とストライド、先読みの更新、演算の待ち時間には [ares の SPC7110](https://github.com/ares-emulator/ares/tree/master/ares/sfc/coprocessor/spc7110) と同じ解釈を採用した。これらのタイミングは実機での計測値ではない。
 
 CX4 の 1,024 語の内部テーブルは逆数、平方根、三角関数から生成し、HG51B の命令で読み出した値を [higan の公開チェックサム](https://higan.readthedocs.io/en/latest/guides/import/) と照合する。命令とレジスタの調査では Fullsnes と [ares の HG51B](https://github.com/ares-emulator/ares/tree/master/ares/component/processor/hg51b) を参照した。
+
+[SingleStepTests/65816](https://github.com/SingleStepTests/65816/tree/307c63f5673c8c6b861c52f71ddb89212a227480) の全 5,080,400 件を CI と `./build.ps1 -HardwareTests` で検査する。初回は約 476 MB の ZIP を取得する。16 MiB の平坦なメモリ上でレジスタ、フラグ、対象 RAM、サイクル数、有効な読み書きの順序・アドレス・値を照合する。無効サイクルの端子値、実機のマスタークロックや割り込みは対象外。MVN / MVP は転送完了まで実行する。WAI / STP は停止状態を確認し、停止後の端子未接続の 1 サイクルを命令時間から除く。E モードの非整列 (dp,X) でページ境界をまたぐ 264 件は [ares のページ折り返しの記述](https://github.com/ares-emulator/ares/blob/master/ares/component/processor/wdc65816/memory.cpp) に合わせてポインタ上位バイトの配置と期待アドレスを変更する。両モードの境界は別途、異なるデータを置いた単体テストでも検査する。

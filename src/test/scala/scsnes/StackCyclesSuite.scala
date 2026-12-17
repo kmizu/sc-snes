@@ -12,6 +12,34 @@ class StackCyclesSuite extends munit.FunSuite:
       events.append('W')
       ram(addr & 65535) = value
 
+  test("WDM skips its signature without reading the next bank or a device register"):
+    val t = new Trace
+    val c = new Cpu(t)
+    c.pc = 0xffff
+    c.pb = 0x410000
+    t.ram(c.pc) = 0x42
+    assertEquals(c.step(),2)
+    assertEquals(t.events.toString,"R-")
+    assertEquals(c.pc,1)
+    assertEquals(c.pb,0x410000)
+
+  test("Unaligned (dp,X) wraps the pointer high byte only in emulation mode"):
+    for emu <- Seq(false,true) do
+      val t = new Trace
+      val c = new Cpu(t)
+      c.emulation = emu
+      c.dp = 0x1234
+      c.x = 1
+      t.ram(0) = 0xa1
+      t.ram(1) = 0xca
+      t.ram(0x12ff) = 0x56
+      t.ram(0x1200) = 0x21
+      t.ram(0x1300) = 0x43
+      t.ram(0x2156) = 0x67
+      t.ram(0x4356) = 0x89
+      assertEquals(c.step(),7)
+      assertEquals(c.a,if emu then 0x67 else 0x89)
+
   test("Stack bus phase for push, pull, PER and returns at both widths"):
     for narrow <- Seq(true,false) do
       def check(op: Int,expected: String): Unit =

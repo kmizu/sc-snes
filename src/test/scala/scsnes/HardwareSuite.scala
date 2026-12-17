@@ -27,6 +27,55 @@ class HardwareSuite extends munit.FunSuite:
     }
     b
 
+  test("Hires subscreen blends against the preceding main pixel and its layer enable") {
+    for mode <- Seq(0,5,6) do
+      val p = new Ppu(false)
+      p.write(0,15)
+      p.write(5,mode)
+      if mode == 0 then p.write(51,8)
+      p.write(11,1)
+      p.write(44,1)
+      p.write(45,1)
+      p.write(48,2)
+      p.write(49,1)
+      p.palette(1) = 31
+      p.palette(2) = 31 << 10
+      // First main red, next sub blue, next main transparent (except in pseudo-hires).
+      p.vram(0x1001) = if mode == 0 then 0x6080 else 0xa840
+      p.draw(0)
+      assertEquals(p.pixels(2) & 0xffffff,0xff00ff)
+      if mode != 0 then assertEquals(p.pixels(4) & 0xffffff,0x0000ff)
+  }
+
+  test("Pseudo-hires carries math enable across a register write but not across lines") {
+    val p = new Ppu(false)
+    p.write(0,15)
+    p.write(51,8)
+    p.write(49,32)
+    p.write(50,0x3f)
+    p.palette(0) = 31 << 10
+    p.writeAt(49,0,53,1,true,0)
+    p.finish(1,true)
+    assertEquals(p.pixels.slice(63,67).map(_ & 0xffffff).toList,List(0xff00ff,0xff00ff,255,255))
+    p.write(49,32)
+    p.finish(2,true)
+    p.finish(3,true)
+    assertEquals(p.pixels(1024) & 0xffffff,255)
+  }
+
+  test("Pseudo-hires fixed color, half intensity, subtraction and clipping affect both phases") {
+    for (control,op,red) <- Seq((0,32,24),(0,96,12),(0,160,8),(192,32,8),(192,0,0)) do
+      val p = new Ppu(false)
+      p.write(0,15)
+      p.write(51,8)
+      p.write(48,control)
+      p.write(49,op)
+      p.write(50,0x28)
+      p.palette(0) = 16
+      p.draw(0)
+      for x <- 1 to 4 do assertEquals((p.pixels(x) >> 16) & 255,math.round(red*255.0/31).toInt)
+  }
+
   test("Mosaic starts on the next scanline and shares its vertical phase across BG enables") {
     val p = new Ppu(false)
     p.write(0,15)

@@ -306,8 +306,15 @@ final class Ppu(pal: Boolean):
     else
       paletteBus = pixel & 255
       palette(paletteBus)
+  // The even half-dot uses the previous main pixel's color math decisions.
+  // Keep resolved colors across raster segments, including palette writes.
+  private var priorColor, priorHalf = 0
+  private var priorClip, priorMath, priorSub = false
   private def combine(x: Int): Int =
-    if lineWidth == 512 && (x & 1) == 0 then return resolve(sub(x))
+    if lineWidth == 512 && (x & 1) == 0 then
+      val below = resolve(sub(x))
+      val color = if priorClip then 0 else below
+      return if priorMath then blend(color,if priorSub then priorColor else fixed,priorHalf) else color
     val a = main(x)
     val b = sub(if lineWidth == 512 then x-1 else x)
     val below = resolve(b)
@@ -317,18 +324,27 @@ final class Ppu(pal: Boolean):
     val color = if clip then 0 else above
     val op = r(49)
     val layer = (a >> 16) & 7
-    if layer == 6 || (op & (1 << layer)) == 0 || mask((r(48) >> 4) & 3, inside) then color
+    priorColor = above
+    priorClip = clip
+    priorMath = layer != 6 && (op & (1 << layer)) != 0 && !mask((r(48) >> 4) & 3, inside)
+    if !priorMath then color
     else
       val useSub = (r(48) & 2) != 0
       val backdrop = (b >> 20) == 0
       val rhs = if useSub && !backdrop then below else fixed
       val half = if (op & 64) != 0 && !clip && (!useSub || !backdrop) then 1 else 0
-      def channel(shift: Int): Int =
-        val l = (color >> shift) & 31
-        val r = (rhs >> shift) & 31
-        val c = if (op & 128) != 0 then l-r else l+r
-        math.min(31,math.max(0,c >> half)) << shift
-      channel(0) | channel(5) | channel(10)
+      priorSub = useSub && !backdrop
+      priorHalf = half
+      blend(color,rhs,half)
+
+  private def blend(color: Int,rhs: Int,half: Int): Int =
+    val op = r(49)
+    def channel(shift: Int): Int =
+      val l = (color >> shift) & 31
+      val r = (rhs >> shift) & 31
+      val c = if (op & 128) != 0 then l-r else l+r
+      math.min(31,math.max(0,c >> half)) << shift
+    channel(0) | channel(5) | channel(10)
 
   private def doubleLine(start: Int,count: Int): Unit =
     var x = count-1
@@ -350,6 +366,9 @@ final class Ppu(pal: Boolean):
         doubleLine(512*y,256)
         y += 1
       doubleLine(start,left)
+    if left == 0 || (r(0) & 128) != 0 then
+      priorClip = false
+      priorMath = false
     if (r(0) & 128) != 0 then
       if render then
         val scale = if wideFrame then 2 else 1

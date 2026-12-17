@@ -793,6 +793,33 @@ class HardwareSuite extends munit.FunSuite:
         assertEquals(result,8189+bank)
   }
 
+  test("DSP-1 reciprocal and DSP-1B distance match signed coefficient sweeps") {
+    val d = board(0x20,3).expansion
+    val port = 0x208000
+    def put(n: Int): Unit =
+      d.writeHost(port,n & 255)
+      d.writeHost(port,(n >>> 8) & 255)
+    def word = d.readHost(port,false) | (d.readHost(port,false) << 8)
+    // Snes9x Op10 and Op28 reference outputs, 16-bit words in port order.
+    for op <- Seq(0x10,0x30) do
+      var hash = 1
+      for n <- -32768 until 32768 do
+        d.writeHost(port,op)
+        put(n)
+        put(n*73)
+        hash = 31*hash+word
+        hash = 31*hash+word
+      assertEquals(hash,2130036334)
+    var distance = 1
+    for n <- -32768 until 32768 do
+      d.writeHost(port,0x28)
+      put(n)
+      put(n*83)
+      put(n*7)
+      distance = 31*distance+word
+    assertEquals(distance,-586759842)
+  }
+
   test("DSP-1 little endian ports, multiplication, distance and raster streaming") {
     val m = board(0x20,3)
     val port = 0x208000
@@ -803,7 +830,7 @@ class HardwareSuite extends munit.FunSuite:
     send(0,-16384,16384)
     assertEquals(word,0xe000)
     send(40,3,4,12)
-    assertEquals(word,13)
+    assertEquals(word,12) // interpolation truncates below the mathematical length
     send(2,0,0,256,0,128,0,0)
     for _ <- 0 to 3 do word
     send(10,0)

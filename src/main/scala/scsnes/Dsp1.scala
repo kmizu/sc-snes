@@ -124,6 +124,43 @@ final class Dsp1(cart: Cartridge) extends Expansion:
     m(6) = vx-q(uc,sy); m(7) = ux+q(vc,sy); m(8) = q(q(scale,cx),cy)
     reset()
 
+  // One sample per 128 normalized coefficients, rounded to nearest Q15.
+  private val seeds = Array.tabulate(128) { i =>
+    val denominator = i+128
+    ((4194304+denominator/2)/denominator).min(32767)
+  }
+  private def inverse(value: Int,exponent: Int): Unit =
+    if value == 0 then reply(32767,47,count=2)
+    else
+      val magnitude = math.abs(value).min(32767)
+      val shift = Integer.numberOfLeadingZeros(magnitude)-17
+      val normalized = magnitude << shift
+      val power = 1+shift-exponent
+      if normalized == 16384 then
+        if value > 0 then reply(32767,power,count=2)
+        else reply(-16384,power+1,count=2)
+      else
+        // Newton updates retain the sign of the truncation error.
+        def refine(guess: Int): Int =
+          val loss = q(-guess,q(normalized,guess))
+          ((guess+loss)*2).toShort.toInt
+        val estimate = refine(refine(seeds((normalized >> 7)-128)))
+        reply(if value < 0 then -estimate else estimate,power,count=2)
+
+  private val roots = Array.tabulate(49)(i => (32767*StrictMath.sqrt((16+i)/64.0)).toFloat.toInt)
+  private def distance(squared: Int): Int =
+    // The DSP normalizer sees a signed 16-bit high word and 15 low bits.
+    val signed = (squared << 1) >> 1
+    if signed == 0 then return 0
+    val shift = Integer.numberOfLeadingZeros(if signed < 0 then ~signed else signed)-2
+    val fraction = (signed << shift) >> (15+(shift & 1))
+    val bin = fraction >> 9
+    // Overflow can index the reciprocal samples preceding the root curve.
+    def sample(index: Int): Int = if index < 16 then seeds(112+index) else roots(index-16)
+    val base = sample(bin)
+    val delta = sample(bin+1)-base
+    (base + ((delta*(fraction & 511)) >> 9)) >> (shift/2)
+
   private def execute(): Unit =
     val x = in(0); val y = in(1); val z = in(2)
     command match
@@ -132,17 +169,9 @@ final class Dsp1(cart: Cartridge) extends Expansion:
       case 8 | 24 | 40 | 56 =>
         val d = x.toLong*x+y.toLong*y+z.toLong*z
         if command == 8 then reply((2*d).toInt,(d >> 15).toInt,count=2)
-        else if command == 40 then reply(math.sqrt(d.toDouble).toInt)
+        else if command == 40 then reply(distance(d.toInt))
         else reply(((d-in(3).toLong*in(3)) >> 15).toInt + (if command == 56 then 1 else 0))
-      case 16 =>
-        if x == 0 then reply(32767,47,count=2)
-        else
-          var v = 32768.0/x
-          var exp = -y
-          while math.abs(v) >= 1 do
-            v /= 2
-            exp += 1
-          if v == 0.5 then reply(32767,exp-1,count=2) else reply(clamp(v*32768),exp,count=2)
+      case 16 => inverse(x,y)
       case 12 =>
         val c = cosine(x); val s = sine(x)
         reply(((y*c) >> 15)+((z*s) >> 15),((z*c) >> 15)-((y*s) >> 15),count=2)

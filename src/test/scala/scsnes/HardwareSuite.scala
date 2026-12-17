@@ -920,6 +920,23 @@ class HardwareSuite extends munit.FunSuite:
     d.writeHost(port,128)
   }
 
+  test("DSP-1 data dump streams all words through each alias and releases the port") {
+    val m = board(0x20,3)
+    val port = 0x208000
+    val status = 0x20c000
+    for op <- List(0x1f,0x17,0x37,0x3f) do
+      m.write(port,op)
+      m.write(port,0x55)
+      assertEquals(m.read(status),0x90)
+      m.write(port,0xaa)
+      var hash = 0
+      for i <- 0 until 2048 do
+        assertEquals(m.read(status),if i%2 == 0 then 0x80 else 0x90)
+        hash = hash*31+m.read(port)
+      assertEquals(m.read(status),0x84)
+      assertEquals(hash,-107354664)
+  }
+
   test("DSP-1 little endian ports, multiplication, distance and raster streaming") {
     val m = board(0x20,3)
     val port = 0x208000

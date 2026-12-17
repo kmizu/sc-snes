@@ -45,7 +45,8 @@ final class Dsp1(cart: Cartridge) extends Expansion:
     case 0 =>
       if bytes == 0 then 128
       else
-        val result = (out(pos/2) >> (8*(pos & 1))) & 255
+        val word = if command == 31 then dataWord(pos/2) else out(pos/2)
+        val result = (word >> (8*(pos & 1))) & 255
         pos += 1
         if pos == bytes then
           if command == 10 then raster()
@@ -86,11 +87,12 @@ final class Dsp1(cart: Cartridge) extends Expansion:
       case 0x39 | 0x3d => 13
       case 0x33 => 3
       case 0x3b => 11
+      case 0x17 | 0x37 | 0x3f => 31
       case 0x07 => 15
       case 0x27 => 47
       case _ => op
     needed = 2*(command match
-      case 10 | 15 | 47 => 1
+      case 10 | 15 | 31 | 47 => 1
       case 0 | 4 | 14 | 16 | 32 => 2
       case 3 | 6 | 8 | 11 | 12 | 13 | 19 | 27 | 29 | 35 | 40 | 43 | 45 => 3
       case 1 | 17 | 33 | 24 | 56 => 4
@@ -284,9 +286,36 @@ final class Dsp1(cart: Cartridge) extends Expansion:
     def coordinate(axis: Array[Int]) = expand(q(dot(axis),factor).toShort.toInt,exponent+power)
     reply(coordinate(horizontal),coordinate(vertical),expand(factor,exponent+adjust-7),count=3)
 
+  // Data addresses are word offsets. Reuse the arithmetic tables, including
+  // their different rounding rules. The shift table has a hole at $003c.
+  private val parameters = Array(32767,256,128,541,200,206,72,2598,10106,
+    206,25736,5292,1,249,252,255,252,249)
+  private def dataWord(i: Int): Int = i match
+    case 49 => 32767
+    case 60 => 1
+    case 98 => -32768
+    case 99 => -27
+    case 100 => 256
+    case 534 => 25736
+    case 535 | 539 => 128
+    case 536 => 1023
+    case 537 => 278
+    case 538 => 2
+    case _ if i < 34 => 0
+    case _ if i <= 64 => 1 << (15-math.abs(49-i))
+    case _ if i < 98 => 0
+    case _ if i < 229 => seeds(i-101)
+    case _ if i < 278 => roots(i-229)
+    case _ if i < 406 => wave(i-278)
+    case _ if i < 534 => wave(i-406+64)
+    case _ if i < 797 => math.round(32768*StrictMath.acos((i-540)/256.0)/math.Pi).toInt
+    case _ if i < 815 => parameters(i-797)
+    case _ => -1
+
   private def execute(): Unit =
     val x = in(0); val y = in(1); val z = in(2)
     command match
+      case 31 => bytes = 2048
       case 0 | 32 => reply(((x*y) >> 15) + (command >> 5))
       case 4 => reply(q(sine(x),y),q(cosine(x),y),count=2)
       case 8 | 24 | 40 | 56 =>

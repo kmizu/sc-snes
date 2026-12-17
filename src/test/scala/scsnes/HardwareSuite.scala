@@ -1087,6 +1087,50 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(m.read(0x3000+base+2),second)
   }
 
+  test("SA-1 type 1 conversion follows the host BW-RAM window without changing the save") {
+    for (depth,format) <- Seq((2,2),(4,1),(8,0)) do
+      val b = rom()
+      b(0x7fd5) = 0x23
+      b(0x7fd6) = 0x35
+      b(0x7fd8) = 5
+      val m = new Machine(Cartridge.parse(b))
+      val s = m.expansion.asInstanceOf[Sa1]
+      m.write(0x2226,128)
+      m.write(0x2224,2)
+      m.write(0x006000,1)
+      m.write(0x806000+depth,2)
+      assertEquals(m.read(0x404000),1)
+      assertEquals(m.read(0x400000),0)
+      val packed = m.cart.ram.clone()
+      s.write(0x2230,0xb1)
+      m.write(0x2231,4 | format)
+      m.write(0x2233,0x40)
+      m.write(0x2234,0x40)
+      m.write(0x2236,1)
+      def transfer(bank: Int): Unit =
+        Seq(0,0x80,0,0x60,bank,16*depth,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+        m.write(0x420b,1)
+      val expected = Vector.tabulate(16*depth)(i => if i == 0 || i == 8*depth+1 then 128 else 0)
+      for bank <- Seq(0,0xbf) do
+        assertEquals(m.read((bank << 16) | 0x6000),1)
+        transfer(bank)
+        val end = if bank == 0 then 16*depth else 32*depth
+        assertEquals(m.wram.slice(end-16*depth,end).map(_ & 255).toVector,expected)
+      m.write(0x2231,128)
+      transfer(0)
+      assertEquals(m.wram.slice(32*depth,48*depth).toVector,packed.slice(0x4000,0x4000+16*depth).toVector)
+      val dir = Files.createTempDirectory("scsnes-sa1-window")
+      val file = dir.resolve(m.cart.id+".srm")
+      try
+        m.cart.save(dir)
+        val restored = Cartridge.parse(b)
+        restored.restore(dir)
+        assert(java.util.Arrays.equals(restored.ram,packed))
+      finally
+        Files.deleteIfExists(file)
+        Files.deleteIfExists(dir)
+  }
+
   test("SA-1 type 1 DMA snapshots a full planar tile at each tile boundary") {
     for (d,mode) <- Seq((2,2),(4,1),(8,0)) do
       val m = board(0x23,0x35)

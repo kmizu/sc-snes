@@ -45,6 +45,10 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     else cart.linearRom((base << 20) | offset)
 
   private def bwRead(at: Int): Int = if bw.isEmpty then 255 else bw(at & (bw.length-1)) & 255
+  // The host can source character DMA from either the linear mapping
+  // or the 8 KiB page selected by BMAPS. Conversion uses physical offsets.
+  private def readLinear(at: Int,dma: Boolean): Int =
+    if converting && dma then convertByte(at & 0x3ffff) else bwRead(at)
   private def bwWrite(at: Int,value: Int,local: Boolean): Unit =
     val idx = at & (bw.length-1)
     val permit = reg(if local then 39 else 38) >= 128 || idx >= (256 << (reg(40) & 15))
@@ -74,7 +78,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
         else -1
       else if a >= 0x6000 && a < 0x8000 then
         val offset = window(a,local)
-        if local && reg(37) >= 128 then pixel(offset) else bwRead(offset)
+        if local && reg(37) >= 128 then pixel(offset) else readLinear(offset,dma)
       else if a >= 0x8000 then
         val vector = addr & ~1
         val index = if local then vector match
@@ -88,8 +92,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
         if index < 0 then readRom(addr) else reg(index+(a & 1))
       else -1
     else if bank >= 192 then readRom(addr)
-    else if bank < 80 then
-      if converting && dma then convertByte(addr & 0x3ffff) else bwRead(addr)
+    else if bank < 80 then readLinear(addr,dma)
     else if local && bank >= 96 && bank < 112 then pixel(addr & 0xfffff)
     else -1
 

@@ -13,7 +13,7 @@ trait Expansion:
 final class Machine(val cart: Cartridge) extends Bus:
   val wram = new Array[Byte](131072)
   val ppu = new Ppu(cart.pal)
-  val apu = new Spc
+  val apu = cart.ipl.fold(new Spc)(bytes => new Spc(bytes))
   val cpu = new Cpu(this)
   val expansion: Expansion =
     if cart.armFirmware.nonEmpty then new St018(cart,cart.armFirmware.get)

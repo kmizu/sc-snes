@@ -412,6 +412,120 @@ class HardwareSuite extends munit.FunSuite:
       for ext <- List(".srm",".rtc") do Files.deleteIfExists(dir.resolve(m.cart.id+ext))
       Files.delete(dir)
   }
+  test("unpadded LoROM mirrors its last 1 KiB block and preserves its unpadded save identity") {
+    val raw = rom() ++ Array.fill[Byte](1024)(99)
+    val cart = Cartridge.parse(raw)
+    assertEquals(cart.id,Cartridge.parse(new Array[Byte](512) ++ raw).id)
+    assertEquals(cart.rom.length,66560)
+    assertEquals(cart.linearRom(66559),99)
+    assertEquals(cart.linearRom(131071),99)
+    assertEquals(cart.linearRom(131072),0x78)
+  }
+
+  test("an optional 64-byte SPC700 IPL supplies reset code and rejects invalid lengths") {
+    val dir = Files.createTempDirectory("scsnes-ipl")
+    val image = dir.resolve("test.sfc")
+    val ipl = dir.resolve("ipl.rom")
+    try
+      Files.write(image,rom())
+      val code = new Array[Byte](64)
+      Array(0x8f,0x5a,0xf4,0xff).map(_.toByte).copyToArray(code)
+      Files.write(ipl,code)
+      val m = new Machine(Cartridge.load(image,dir))
+      m.frame(false)
+      assertEquals(m.read(0x2140),90)
+      Files.write(ipl,code.take(63))
+      intercept[IllegalArgumentException](Cartridge.load(image,dir))
+    finally
+      Files.deleteIfExists(image)
+      Files.deleteIfExists(ipl)
+      Files.delete(dir)
+  }
+
+  test("SPC700 port latches survive changes to underlying ARAM by the DSP") {
+    val code = new Array[Int](64)
+    Array(0x8f,0x55,0xf2,0x8f,0x12,0xf8,0x8f,0x34,0xf9,
+      0xfa,0xf2,0xf4,0xfa,0xf8,0xf5,0xfa,0xf9,0xf6,0xff).copyToArray(code)
+    val spc = new Spc(code)
+    for _ <- 1 to 3 do spc.step()
+    assertEquals(spc.ram(0xf2),0x55)
+    java.util.Arrays.fill(spc.ram,0xf0,0x100,0)
+    for _ <- 1 to 3 do spc.step()
+    assertEquals(spc.output.take(3).toList,List(0x55,0x12,0x34))
+  }
+
+  test("S-DSP latches delay at offset zero and base for the following stereo pair") {
+    val ram = Array.fill(65536)(0x55)
+    val d = new Dsp(ram)
+    d.write(0x6c,0)
+    d.write(0x6d,0x20)
+    d.write(0x7d,1)
+    d.sample()
+    assertEquals(ram(0),0)
+    assertEquals(ram(0x2000),0x55)
+    d.write(0x7d,0)
+    d.write(0x6d,0x30)
+    d.sample()
+    d.sample()
+    assertEquals(ram(0x2004),0)
+    assertEquals(ram(0x3008),0)
+    for _ <- 3 until 512 do d.sample()
+    assertEquals(ram(0x37ff),0)
+    assertEquals(ram(0x3000),0x55)
+    d.sample()
+    assertEquals(ram(0x3000),0)
+    ram(0x3000) = 0x55
+    d.sample()
+    assertEquals(ram(0x3000),0)
+  }
+
+  test("S-DSP key-on delays ENVX, then direct gain gives way to key-off release") {
+    val d = new Dsp(new Array[Int](65536))
+    d.write(0x6c,0x20)
+    d.write(7,0x60)
+    d.write(0x4c,1)
+    for _ <- 1 to 7 do
+      d.sample()
+      assertEquals(d.reg(8),0)
+    // V9 publishes ENVX on cycle 4, after the preceding sample's V3.
+    d.advance(4)
+    assertEquals(d.reg(8),0)
+    d.advance(1)
+    assertEquals(d.reg(8),96)
+    d.advance(27)
+    d.write(0x5c,1)
+    for _ <- 1 to 4 do d.sample()
+    assertEquals(d.reg(8),95)
+  }
+
+  test("BRR at pitch zero holds the first four-sample window and follows gain changes") {
+    val ram = new Array[Int](65536)
+    ram(0x201) = 1 // keep the directory outside the initial echo buffer at $0000
+    ram(0x100) = 0xc3
+    ram(0x101) = 0x54
+    ram(0x102) = 0x30
+    val d = new Dsp(ram)
+    d.write(0x6c,0)
+    d.write(0x6d,0x40)
+    d.write(0x5d,2)
+    d.write(0x4d,1)
+    d.write(0,32)
+    d.write(7,64)
+    d.write(0x4c,1)
+    for _ <- 1 to 12 do d.sample()
+    def echo = ram(0x4000) | (ram(0x4001) << 8)
+    val held = echo
+    assert(held > 0)
+    d.sample()
+    assertEquals(echo,held)
+    d.write(7,32)
+    d.sample()
+    d.sample()
+    assertEquals(echo,held)
+    d.sample()
+    assert(math.abs(echo*2-held) <= 4)
+  }
+
   test("S-DSP four-tap interpolation matches measured coefficients and intermediate overflow") {
     assertEquals((0 until 512).foldLeft(0)((h,i) => h*31+Gaussian.coefficient(i)),-614150672)
     assertEquals(Gaussian(0,0,16384,0,0),10440)

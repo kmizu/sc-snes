@@ -1,0 +1,54 @@
+package scsnes
+
+import java.nio.file.Path
+
+object AudioChecks:
+  private def load(name: String) = new Machine(Cartridge.load(Path.of("target/rom-tests/spc",name+".sfc")))
+  private def text(m: Machine,start: Int,end: Int): String =
+    m.ppu.vram.slice(start,end).map(v => (v&255).toChar).mkString
+
+  def main(args: Array[String]): Unit =
+    val instruction = """Opcode: \$([0-9A-F]{2})""".r
+    val programs = Seq(
+      "ADC" -> "88 85 84 95 96 94 87 97 86 99 98 89 7A",
+      "AND" -> "28 25 24 35 36 34 27 37 26 39 38 29 4A 6A",
+      "DEC" -> "9C 8C 8B 9B 1D DC 1A",
+      "EOR" -> "48 45 44 55 56 54 47 57 46 59 58 49 8A",
+      "INC" -> "BC AC AB BB 3D FC 3A",
+      "ORA" -> "08 05 04 15 16 14 07 17 06 19 18 09 0A 2A",
+      "SBC" -> "A8 A5 A4 B5 B6 B4 A7 B7 A6 B9 B8 A9 9A")
+    for (name,list) <- programs do
+      val m = load("SPC700"+name)
+      val expected = list.split(" ").toSet
+      var passed = Set.empty[String]
+      for i <- 1 to 1820 do
+        m.frame(false)
+        if i%5 == 0 then
+          val screen = text(m,0x7c00,0x8000)
+          require(!screen.contains("FAIL"),s"SPC700 $name failed on frame $i")
+          if "PASS".r.findAllIn(screen).length >= 2 then
+            instruction.findFirstMatchIn(screen).foreach(op => passed += op.group(1))
+      require(passed == expected,s"$name missing ${expected -- passed}")
+      println(s"SPC700 $name ${passed.size} opcodes OK")
+
+    for name <- Seq("spc_mem_access_times","spc_timer") do
+      val m = load(name)
+      for _ <- 1 to 1500 do m.frame(false)
+      require(text(m,0x600,0xc00).contains("PASSED TESTS") && m.apu.output(3) == 1,name)
+      println(s"blargg $name PASSED TESTS")
+
+    // These two collections still have known failures after the milestones.
+    // Stop at the next test's heading. This is not a pass for the full ROM.
+    for (name,next) <- Seq("spc_smp" -> "verify IPL ROM","spc_dsp6" -> "Random/brr while playing") do
+      val m = load(name)
+      var frame = 0
+      var reached = false
+      while frame < 5500 && !reached do
+        m.frame(false)
+        frame += 1
+        if frame%2 == 0 then
+          val screen = text(m,0x600,0xc00).toLowerCase(java.util.Locale.ROOT)
+          reached = screen.contains(next.toLowerCase(java.util.Locale.ROOT))
+          require(!screen.contains("failed") || reached,s"$name failed before $next")
+      require(reached,s"$name did not reach $next")
+      println(s"blargg $name bounded check reached $next after $frame frames")

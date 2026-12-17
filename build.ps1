@@ -70,6 +70,13 @@ try {
             Get-CheckedRomFile "$base/$relative" "$path/$(Split-Path -Leaf $relative)" $hash
         }
         $tasks += 'Test / runMain scsnes.PpuChecks'
+        $path = Join-Path $romdir 'spc'
+        New-Item -ItemType Directory -Path $path -Force | Out-Null
+        foreach ($line in Get-Content project/spc.sha256) {
+            $hash,$relative = $line -split '  ',2
+            Get-CheckedRomFile "$base/$relative" "$path/$(Split-Path -Leaf $relative)" $hash
+        }
+        $tasks += 'Test / runMain scsnes.AudioChecks'
         $tasks += 'Test / runMain scsnes.UiProbe target/rom-tests/hardware/ctrltest_simple.sfc'
     }
     if ($ChipTests) {

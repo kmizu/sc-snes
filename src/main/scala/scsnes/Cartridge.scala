@@ -21,6 +21,10 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
   val fast = turbo.isDefined || (rom(h + 21) & 16) != 0
   val cx4 = chip == 0xf3 && mapping == Mapping.LoROM
   val st018 = chip == 0xf5 && mapping == Mapping.LoROM
+  val ipl = firmwareDir.map(_.resolve("ipl.rom")).filter(Files.isRegularFile(_)).map { path =>
+    require(Files.size(path) == 64,"SPC700 IPL size")
+    Files.readAllBytes(path).map(_ & 255)
+  }
   val armFirmware = if st018 then firmwareDir.flatMap(St018.firmware) else None
   val spc7110 = mapping == Mapping.HiROM && (rom(h+21) & 15) == 10 && (chip == 0xf5 || chip == 0xf9)
   val epson = Option.when(spc7110 && chip == 0xf9)(new EpsonRtc())
@@ -89,9 +93,10 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
         size -= top
     base + a
 
-  private val pages = Array.tabulate(1024)(i => mirror(i << 13))
+  // Some homebrew images omit padding after the last 1 KiB block.
+  private val pages = Array.tabulate(8192)(i => mirror(i << 10))
   def linearRom(offset: Int): Int =
-    rom(pages((offset >> 13) & 1023) + (offset & 8191)) & 255
+    rom(pages((offset >> 10) & 8191) + (offset & 1023)) & 255
   def readRom(address: Int): Int =
     val linear = mapping match
       case Mapping.LoROM => (address >> 1 & 0x3f8000) | (address & 0x7fff)
@@ -176,8 +181,8 @@ object Cartridge:
   def parse(bytes: Array[Byte]): Cartridge = parse(bytes,None)
   private def normalize(bytes: Array[Byte]): Array[Byte] =
     require(bytes.length <= limit, "ROM > 8 MiB")
-    val data = if bytes.length % 8192 == 512 then bytes.drop(512) else bytes
-    require(data.length >= 32768 && data.length % 8192 == 0, "ROM size")
+    val data = if bytes.length % 1024 == 512 then bytes.drop(512) else bytes
+    require(data.length >= 32768 && data.length <= limit-512 && data.length % 1024 == 0, "ROM size")
     data
 
   private def parse(bytes: Array[Byte],firmwareDir: Option[Path]): Cartridge =

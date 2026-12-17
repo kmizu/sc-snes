@@ -7,8 +7,11 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   val ram = new Array[Int](65536)
   val dsp = new Dsp(ram)
   val input, output = new Array[Int](4)
-  private val timer, counter, divider = new Array[Int](3)
-  private var a, x, y, p, s, debt, phase, extra = 0
+  private val timer, counter, divider, target = new Array[Int](3)
+  // DSP echo may overwrite ARAM $00f0-$00ff. The S-SMP's I/O latches
+  // remain independent of those bytes, including the two auxiliary ports.
+  private var dspAddress, aux0, aux1 = 0
+  private var a, x, y, p, s, debt, extra = 0
   var pc = 0xffc0
   private var control = 128
   private var halted = false
@@ -23,30 +26,43 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   def run(clocks: Int): Unit =
     debt += clocks
     while debt > 0 do
-      val count = if halted then debt else step()
-      debt -= count
-      phase += count
-      if phase >= 32 then
-        phase -= 32
-        dsp.sample()
-      var i = 0
-      while i < 3 do
-        val period = if i == 2 then 16 else 128
-        divider(i) += count
-        if divider(i) >= period then
-          divider(i) -= period
-          if (control & (1 << i)) != 0 then
-            timer(i) = (timer(i)+1) & 255
-            if timer(i) == ram(250+i) then
-              timer(i) = 0
-              counter(i) = (counter(i)+1) & 15
-        i += 1
+      if halted then
+        advance(debt)
+        debt = 0
+      else debt -= step()
+
+  // The DSP shares ARAM with the CPU. Even a plain RAM store can
+  // coincide with a sample fetch or echo write in the same instruction.
+  private var elapsed, synced = 0
+  private def access(): Unit =
+    elapsed += 1
+    advance(elapsed-synced)
+    synced = elapsed
+
+  private def advance(count: Int): Unit =
+    dsp.advance(count)
+    var i = 0
+    while i < 3 do
+      val period = if i == 2 then 16 else 128
+      divider(i) += count
+      while divider(i) >= period do
+        divider(i) -= period
+        if (control & (1 << i)) != 0 then
+          timer(i) = (timer(i)+1) & 255
+          if timer(i) == target(i) then
+            timer(i) = 0
+            counter(i) = (counter(i)+1) & 15
+      i += 1
 
   private def read(addr: Int): Int =
     val t = addr & 65535
+    access()
     t match
       case 240 | 241 | 250 | 251 | 252 => 0
-      case 243 => dsp.reg(ram(242) & 127)
+      case 242 => dspAddress
+      case 243 => dsp.reg(dspAddress & 127)
+      case 248 => aux0
+      case 249 => aux1
       case 244 | 245 | 246 | 247 => input(t-244)
       case 253 | 254 | 255 =>
         val n = counter(t-253)
@@ -56,6 +72,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
       case _ => ram(t)
   private def write(addr: Int,value: Int): Unit =
     val t = addr & 65535
+    access()
     val v = value & 255
     ram(t) = v
     t match
@@ -70,7 +87,11 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
             counter(i) = 0; timer(i) = 0
           i += 1
         control = v
-      case 243 => if ram(242) < 128 then dsp.write(ram(242),v)
+      case 242 => dspAddress = v
+      case 243 => if dspAddress < 128 then dsp.write(dspAddress,v)
+      case 248 => aux0 = v
+      case 249 => aux1 = v
+      case 250 | 251 | 252 => target(t-250) = v
       case 244 | 245 | 246 | 247 => output(t-244) = v
       case _ => ()
   private def next(): Int =
@@ -82,9 +103,11 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   private def dp(addr: Int) = ((p & 32) << 3) | (addr & 255)
   private def pair(addr: Int) = read(dp(addr)) | (read(dp(addr+1)) << 8)
   private def push(v: Int): Unit =
+    access()
     ram(256+s) = v & 255
     s = (s-1) & 255
   private def pop(): Int =
+    access()
     s = (s+1) & 255
     ram(256+s)
   private def call(dest: Int): Unit =
@@ -99,12 +122,12 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   private def addr(mode: Int): Int = mode match
     case 4 => dp(next())
     case 5 => abs()
-    case 6 => dp(x)
-    case 7 => pair(next()+x)
-    case 20 => dp(next()+x)
-    case 21 => abs()+x
-    case 22 => abs()+y
-    case 23 => pair(next())+y
+    case 6 => elapsed += 1; dp(x)
+    case 7 => elapsed += 1; pair(next()+x)
+    case 20 => elapsed += 1; dp(next()+x)
+    case 21 => elapsed += 1; abs()+x
+    case 22 => elapsed += 1; abs()+y
+    case 23 => elapsed += 1; pair(next())+y
   private def alu(kind: Int,l: Int,r: Int): Int = kind match
     case 0 => nz(l | r)
     case 1 => nz(l & r)
@@ -139,7 +162,12 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
     3,8,4,5,4,5,4,7,2,5,6,4,5,2,4,9, 2,8,4,5,5,6,6,7,4,5,5,5,2,2,6,3,
     2,8,4,5,3,4,3,6,2,4,5,3,4,3,4,3, 2,8,4,5,4,5,5,6,3,4,5,4,2,2,4,3)
 
+  private def move(at: Int,v: Int): Unit =
+    read(at) // MOV stores first read the destination, including clear-on-read counters
+    write(at,v)
   def step(): Int =
+    elapsed = 0
+    synced = 0
     val op = next()
     val lo = op & 15
     val mode = op & 31
@@ -147,7 +175,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
     extra = 0
     if lo >= 4 && lo <= 7 then
       val at = addr(mode)
-      if kind == 6 then write(at,a) else a = alu(kind,a,read(at))
+      if kind == 6 then move(at,a) else a = alu(kind,a,read(at))
     else if lo == 1 then call(word(0xffde - (op >> 4)*2))
     else if lo == 2 || lo == 3 then
       val at = dp(next())
@@ -165,6 +193,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
     else if kind < 6 && (lo == 8 || lo == 9) then
       if mode == 8 then a = alu(kind,a,next())
       else
+        if mode == 25 then elapsed += 1
         val rhs = if mode == 9 then read(dp(next())) else if mode == 24 then next() else read(dp(y))
         val at = dp(if mode == 25 then x else next())
         val v = alu(kind,read(at),rhs)
@@ -172,6 +201,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
     else if kind < 6 && (lo == 11 || lo == 12) then
       if mode == 28 then a = shift(kind,a)
       else
+        if mode == 27 then elapsed += 1
         val at = if mode == 12 then abs() else dp(next() + (if mode == 27 then x else 0))
         write(at,shift(kind,read(at)))
     else if mode == 10 then
@@ -187,17 +217,22 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
         case 3 => flag(1,has(1) && !b)
         case 4 => flag(1,has(1) != b)
         case 5 => flag(1,b)
-        case 6 => write(at,if has(1) then value | mask else value & ~mask)
+        case 6 => elapsed += 1; write(at,if has(1) then value | mask else value & ~mask)
         case 7 => write(at,value ^ mask)
     else if mode == 26 && kind != 7 then
       val at = next()
       val ya = (y << 8) | a
-      val rhs = if kind == 6 then 0 else pair(at)
+      val low = read(dp(at))
+      if kind == 0 || kind == 1 then write(dp(at),low+(if kind == 0 then -1 else 1))
+      if kind >= 3 && kind <= 5 then elapsed += 1
+      val rhs = if kind == 6 then 0 else low | (read(dp(at+1)) << 8)
       kind match
-        case 0 | 1 | 6 =>
-          val v = if kind == 6 then ya else nz(rhs + (if kind == 0 then -1 else 1),65535)
-          write(dp(at),v)
+        case 0 | 1 =>
+          val v = nz(rhs + (if kind == 0 then -1 else 1),65535)
           write(dp(at+1),v >> 8)
+        case 6 =>
+          write(dp(at),a)
+          write(dp(at+1),y)
         case 2 => flag(1,ya >= rhs); nz(ya-rhs,65535)
         case 3 | 4 =>
           val operand = if kind == 3 then rhs else rhs ^ 65535
@@ -242,6 +277,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
         val at = abs()
         val b = read(at)
         nz(a-b)
+        read(at)
         write(at,if op == 14 then b | a else b & ~a)
       case 0x0f =>
         call(word(0xffde))
@@ -260,7 +296,9 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
       case 0x5f => pc = abs()
       case 0x6f => pc = pop() | (pop() << 8)
       case 0x7f => p = pop(); pc = pop() | (pop() << 8)
-      case 0x2e | 0xde => branch(a != read(dp(next() + (if op == 0xde then x else 0))))
+      case 0x2e | 0xde =>
+        if op == 0xde then elapsed += 1
+        branch(a != read(dp(next() + (if op == 0xde then x else 0))))
       case 0x6e =>
         val t = dp(next())
         val v = (read(t)-1) & 255
@@ -269,21 +307,22 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
       case 0xfe => y = (y-1) & 255; branch(y != 0)
       case 0x8f | 0xfa =>
         val v = if op == 0xfa then read(dp(next())) else next()
-        write(dp(next()),v)
-      case 0xaf => write(dp(x),a); x = (x+1) & 255
-      case 0xbf => a = nz(read(dp(x))); x = (x+1) & 255
-      case 0xc9 => write(abs(),x)
-      case 0xcb => write(dp(next()),y)
-      case 0xcc => write(abs(),y)
-      case 0xd8 => write(dp(next()),x)
-      case 0xd9 => write(dp(next()+y),x)
-      case 0xdb => write(dp(next()+x),y)
+        val at = dp(next())
+        if op == 0x8f then move(at,v) else write(at,v)
+      case 0xaf => elapsed += 2; write(dp(x),a); x = (x+1) & 255
+      case 0xbf => elapsed += 1; a = nz(read(dp(x))); x = (x+1) & 255
+      case 0xc9 => move(abs(),x)
+      case 0xcb => move(dp(next()),y)
+      case 0xcc => move(abs(),y)
+      case 0xd8 => move(dp(next()),x)
+      case 0xd9 => elapsed += 1; move(dp(next()+y),x)
+      case 0xdb => elapsed += 1; move(dp(next()+x),y)
       case 0xe9 => x = nz(read(abs()))
       case 0xeb => y = nz(read(dp(next())))
       case 0xec => y = nz(read(abs()))
       case 0xf8 => x = nz(read(dp(next())))
-      case 0xf9 => x = nz(read(dp(next()+y)))
-      case 0xfb => y = nz(read(dp(next()+x)))
+      case 0xf9 => elapsed += 1; x = nz(read(dp(next()+y)))
+      case 0xfb => elapsed += 1; y = nz(read(dp(next()+x)))
       case 0x9f => a = nz((a >> 4) | (a << 4))
       case 0xcf =>
         val t = a*y
@@ -310,7 +349,9 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
         if (a & 15) > 9 || !has(8) then a -= 6
         a = nz(a)
       case 0xef | 0xff => halted = true
-    cycles(op) + extra
+    val total = cycles(op) + extra
+    advance(total-synced)
+    total
 
 object Spc:
   // Independently assembled SPC700 program implementing the port handshake.

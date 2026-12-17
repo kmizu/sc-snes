@@ -8,8 +8,8 @@
 | バス、DMA、HDMA | VRAM 転送、A バスと WRAM のアクセス制限、乗算 8 サイクルと除算 16 サイクルの途中経過、直接・間接 HDMA の走査線別出力 | 命令内の内部サイクル位置、DMA と HDMA の競合や途中のレジスタ変化は近似。乗除算 ROM は各 200 フレームで打ち切る |
 | NTSC / PAL | 通常・インターレースのフィールド長、短い走査線と長い走査線、音声サンプル数 | フィールド途中での切替、水平カウンタの一部のドット長 |
 | PPU | BG、OBJ の枚数とタイル数の制限、色演算、ウィンドウ、Mode 7、EXTBG、512×478 の回帰、走査線間の 256 / 512 切替、Mode 2 / 4 / 6 のタイル単位スクロール | 走査線単位で描画。途中のレジスタ変更、メモリのアクセス制限、一部の高解像度・モザイク・オフセット処理 |
-| SPC700 / IPL | gilyon の命令試験、通常転送と高速転送の所要フレーム比較 | 自作の IPL 互換コードのため、起動 ROM を直接読むソフトと厳密な同期に制約 |
-| S-DSP | ガウス補間係数のハッシュ、途中のあふれ、左右の FIR、ノイズ、公開ゲームの PCM 出力 | BRR の先読み、発音開始、エンベロープや DSP レジスタの更新タイミング |
+| SPC700 / IPL | gilyon の命令試験、PeterLemon の 81 命令コード、タイマー、命令内のメモリアクセス、通常転送と高速転送の比較、任意の外部 IPL | 標準搭載の互換 IPL は実機とバイト列が異なる。TEST レジスタとチップ間の厳密な同期に制約 |
+| S-DSP | 32 クロックの処理順、BRR の先読み、ガウス補間、発音開始、音量、左右の FIR、エコーの長さと位置、ノイズ、公開ゲームの PCM 出力 | 再生中に BRR を書き換える試験で差が残る。すべてのレジスタの更新タイミングを実機と比較できてはいない |
 | 入力 | SDL 仮想パッドの再割り当てと着脱、マルチタップ、マウス、スコープ、Justifier | 物理パッドの試験は手動。ポインターは 1 個。マウス加速と光線銃の検出は近似。キーボード型の特殊機器などは未対応 |
 | 通常カートリッジ | LoROM / HiROM の起動と SRAM、ExHiROM のヘッダと SRAM、ZIP、コピーヘッダ | 分割・インターリーブ ROM、特殊基板のミラー配置、ExHiROM の実ゲーム |
 | Super FX | GSU テスト 40 本と OpenSNES のデモ 2 本、分岐遅延と IRQ | 待ち時間と競合、実ゲーム |
@@ -28,7 +28,9 @@ DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。
 
 ## 再現手順
 
-Windows x64、PowerShell 7、JDK 25 で `./ci.ps1` を実行する。手元の市販 ROM とセーブは使わない。テスト対象は [HardwareSuite](src/test/scala/scsnes/HardwareSuite.scala)、[St018Suite](src/test/scala/scsnes/St018Suite.scala)、[SufamiSuite](src/test/scala/scsnes/SufamiSuite.scala)、[NecSuite](src/test/scala/scsnes/NecSuite.scala)、[Cx4Suite](src/test/scala/scsnes/Cx4Suite.scala)、[Spc7110Suite](src/test/scala/scsnes/Spc7110Suite.scala)、[RomChecks](src/test/scala/scsnes/RomChecks.scala)、[PpuChecks](src/test/scala/scsnes/PpuChecks.scala)、[HardwareChecks](src/test/scala/scsnes/HardwareChecks.scala)、[ChipChecks](src/test/scala/scsnes/ChipChecks.scala)、[UiProbe](src/test/scala/scsnes/UiProbe.scala) と [単体 EXE の検査](packaging/Test-Standalone.ps1) で確認できる。
+Windows x64、PowerShell 7、JDK 25 で `./ci.ps1` を実行する。手元の市販 ROM とセーブは使わない。テスト対象は [HardwareSuite](src/test/scala/scsnes/HardwareSuite.scala)、[St018Suite](src/test/scala/scsnes/St018Suite.scala)、[SufamiSuite](src/test/scala/scsnes/SufamiSuite.scala)、[NecSuite](src/test/scala/scsnes/NecSuite.scala)、[Cx4Suite](src/test/scala/scsnes/Cx4Suite.scala)、[Spc7110Suite](src/test/scala/scsnes/Spc7110Suite.scala)、[RomChecks](src/test/scala/scsnes/RomChecks.scala)、[AudioChecks](src/test/scala/scsnes/AudioChecks.scala)、[PpuChecks](src/test/scala/scsnes/PpuChecks.scala)、[HardwareChecks](src/test/scala/scsnes/HardwareChecks.scala)、[ChipChecks](src/test/scala/scsnes/ChipChecks.scala)、[UiProbe](src/test/scala/scsnes/UiProbe.scala) と [単体 EXE の検査](packaging/Test-Standalone.ps1) で確認できる。
+
+[blargg の音源テスト](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100/blargg-spc-6) では `spc_timer` と `spc_mem_access_times` の PASSED TESTS と完了ポート値を確認する。`spc_smp` は既定の IPL で `verify IPL ROM`、`spc_dsp6` は `Random/brr while playing` で Failed 02 になる。後者 2 本はこの見出しまでの進行を CI で検査する。後続項目の合格は確認していない。PeterLemon の 7 本は各命令コードで PASS が 2 件以上表示され、5 フレームごとの観測で FAIL がないことを検査する。
 
 [NESER の公開 ROM](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) 41 本はテスト用の絵柄とレジスタ設定を基に期待値を計算する。解像度切替は 100 行目の境界を含む全画素、色演算は各色の組み合わせ、スプライトは表示範囲・重なり・折り返しなどを検査する。画面の縦方向は非インターレース時に 224 行で比較する。
 

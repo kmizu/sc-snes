@@ -336,6 +336,52 @@ class HardwareSuite extends munit.FunSuite:
     bytes(0x7fd6) = kind.toByte
     new Machine(Cartridge.parse(bytes))
 
+  test("SA-1 ROM contention expires during a scheduler slice") {
+    def trace(chunk: Int) =
+      val m = board(0x23,0x35)
+      val s = m.expansion.asInstanceOf[Sa1]
+      m.write(0x2204,0x80)
+      m.write(0x2200,0)
+      s.readHost(0x808000,false)
+      for _ <- 0 until 17/chunk do s.run(chunk)
+      s.cpu.pc
+    assertEquals(trace(17),trace(1))
+  }
+
+  test("SA-1 WAI resumes after the compare even inside a long scheduler slice") {
+    for mode <- Seq(1,2,3,129,130,131); split <- Seq(false,true); cross <- Seq(false,true) do
+      val bytes = rom()
+      bytes(0x7fd5) = 0x23
+      bytes(0x7fd6) = 0x35
+      // WAI / INX / LDA $2302 / STP. IRQ wakes WAI even with I set.
+      Seq(0xcb,0xe8,0xad,2,0x23,0xdb).zipWithIndex.foreach((op,i) => bytes(i) = op.toByte)
+      val m = new Machine(Cartridge.parse(bytes))
+      val s = m.expansion.asInstanceOf[Sa1]
+      m.write(0x2204,0x80)
+      m.write(0x2200,0)
+      s.write(0x220a,64)
+      s.write(0x2210,mode)
+      s.write(0x2212,5)
+      s.write(0x2214,1)
+      val period = if mode >= 128 then 2048 else 1364
+      val target = (if (mode & 2) == 0 then 0 else period) + (if (mode & 1) == 0 then 0 else 20)
+      s.run(9)
+      assert(s.cpu.waiting)
+      def advance(n: Int): Unit =
+        if split then for _ <- 0 until n do s.run(1)
+        else s.run(n)
+      if cross then advance(target-9+24)
+      else
+        advance(target-9)
+        assertEquals(s.read(0x2301) & 64,64)
+        assertEquals(s.cpu.x,0)
+        advance(24)
+      assertEquals(s.cpu.x,1)
+      assert(!s.cpu.waiting)
+      assert(s.cpu.stopped)
+      assertEquals(s.cpu.a,(target % period)/4+1)
+  }
+
   test("SA-1 timer compares on reaching a dot, including zero after line rollover") {
     for (mode,period) <- Seq(0 -> 1364,128 -> 2048); both <- 1 to 3 do
       val m = board(0x23,0x35)

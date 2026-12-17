@@ -220,12 +220,12 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     dmaWait = 0
     if dmaLeft == 0 then flags |= 32
 
-  private def transferByte(elapsed: Int,available: Int): Int =
+  private def transferByte(available: Int): Int =
     if dmaWait == 0 then
-      val internal = iramBusy > elapsed
-      val external = bwBusy > elapsed
+      val internal = iramBusy > 0
+      val external = bwBusy > 0
       dmaWait = dmaRoute match
-        case 0 => if internal then 6 else if romBusy > elapsed then 4 else 2
+        case 0 => if internal then 6 else if romBusy > 0 then 4 else 2
         case 4 => if external then 8 else 4
         case _ => if external then 8 else if internal then 6 else 4
     val used = math.min(dmaWait,available)
@@ -315,14 +315,14 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
         if (t & 3) != 0 && target == 0 && (!vertical || v == line) then flags |= 64
 
   def run(clocks: Int): Unit =
-    execute(clocks)
+    if (reg(0) & 32) != 0 then releaseBus(clocks) else execute(clocks)
+
+  private def releaseBus(clocks: Int): Unit =
     romBusy = math.max(0,romBusy-clocks)
     iramBusy = math.max(0,iramBusy-clocks)
     bwBusy = math.max(0,bwBusy-clocks)
 
   private def execute(clocks: Int): Unit =
-    if (reg(0) & 32) != 0 then return
-    timer(clocks)
     var left = clocks
     while left > 0 do
       // DPrio only selects concurrent execution for BW-RAM <-> I-RAM.
@@ -332,11 +332,23 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
       if cpuWait == 0 && (reg(0) & 64) == 0 && (!active || parallel) then
         stepCpu()
         overlap = active && parallel
-      val span = if cpuWait > 0 then math.min(left,cpuWait) else left
+      // A sleeping CPU can become runnable before the end of this slice.
+      // Stop at the next horizontal comparison or line boundary, accounting
+      // for an odd master clock already consumed by the timer.
+      val span =
+        if cpuWait > 0 then math.min(left,cpuWait)
+        else if cpu.waiting && (reg(10) & 64) != 0 && (reg(16) & 3) != 0 then
+          val period = if (reg(16) & 128) != 0 then 2048 else 1364
+          val target = if (reg(16) & 1) != 0 then (word(18) & 511)*4 else 0
+          val next = if target > h && target < period then target else period
+          math.min(left,math.max(2,next-h)-halfTick)
+        else left
       val used =
-        if dmaLeft > 0 && (cpuWait == 0 || overlap) then transferByte(clocks-left,span)
+        if dmaLeft > 0 && (cpuWait == 0 || overlap) then transferByte(span)
         else span
       if cpuWait > 0 then cpuWait -= used
+      releaseBus(used)
+      timer(used)
       left -= used
 
   private var overlap = false

@@ -10,8 +10,12 @@ final class Ppu(pal: Boolean):
   r(0) = 128
   val pixels = Array.fill(512*478)(0xff000000)
   private var vm, buffer, cg, cgLow, oamLow, oa, original, scrollLatch, m7Latch, fixed = 0
-  private var h, v, status = 0
+  private var h, v = 0
+  private val objects = new PpuObjects(r,oam,vram)
   private var field = 1 // beginFrame toggles into field zero on power-up
+  private var paletteBus = 0
+  private var scanY = -1
+  private var cursor = 0
   private var hHigh, vHigh, latched = false
   private val sx, sy = new Array[Int](4)
   private val matrix = new Array[Int](8)
@@ -29,7 +33,8 @@ final class Ppu(pal: Boolean):
   def rows: Int = if interlace then 2*height else height
   def beginFrame(): Unit =
     wideFrame = false
-    status = 0
+    scanY = -1
+    objects.beginFrame()
     field ^= 1
   def vblank(): Unit = if (r(0) & 128) == 0 then oa = original
   def latch(x: Int,y: Int): Unit =
@@ -50,7 +55,9 @@ final class Ppu(pal: Boolean):
         case 0 => 1
         case 1 => 32
         case _ => 128)) & 65535
-  private def oIndex = if oa < 512 then oa else 512 | (oa & 31)
+  private def oIndex(y: Int) =
+    if (r(0) & 128) == 0 && y <= height then objects.port(oa)
+    else if oa < 512 then oa else 512 | (oa & 31)
   // Each PPU holds its own last read. Bits left undriven by a port
   // see that chip's data bus, independent of intervening CPU accesses.
   private var bus1, bus2 = 0
@@ -67,7 +74,7 @@ final class Ppu(pal: Boolean):
     case 52 | 53 | 54 => ((matrix(2)*r(28).toByte) >> (8*(reg-52))) & 255
     case 55 => latch(x,y); open
     case 56 =>
-      val b = oam(oIndex)
+      val b = oam(oIndex(y))
       oa = (oa+1) & 1023
       b
     case 57 | 58 =>
@@ -75,12 +82,12 @@ final class Ppu(pal: Boolean):
       advance(reg == 58,true,y)
       if reg == 57 then data & 255 else data >> 8
     case 59 =>
-      val b = palette(cg >> 1)
+      val b = palette(cgramAddress(x,y))
       cg = (cg+1) & 511
       if (cg & 1) == 1 then b & 255 else (b >> 8) | (bus2 & 128)
     case 60 => hHigh = !hHigh; if hHigh then h & 255 else (h >> 8) | (bus2 & 254)
     case 61 => vHigh = !vHigh; if vHigh then v & 255 else (v >> 8) | (bus2 & 254)
-    case 62 => status | (bus1 & 16) | 1
+    case 62 => objects.status | (bus1 & 16) | 1
     case 63 =>
       val result = (field << 7) | (bus2 & 32) | (if latched || !latchEnabled then 64 else 0) | (if pal then 16 else 0) | 3
       hHigh = false; vHigh = false
@@ -88,7 +95,12 @@ final class Ppu(pal: Boolean):
       result
     case _ => open
 
-  def write(reg: Int, data: Int, y: Int = 0): Unit =
+  private def cgramAddress(x: Int,y: Int): Int =
+    if (r(0) & 128) == 0 && y > 0 && y <= height && x >= 22 && x < 274 then paletteBus
+    else cg >> 1
+
+  def write(reg: Int, data: Int, y: Int = 0, x: Int = 0): Unit =
+    if reg == 0 && (r(0) & 128) != 0 && y == height+1 then oa = original
     r(reg) = data
     reg match
       case 2 | 3 =>
@@ -96,10 +108,11 @@ final class Ppu(pal: Boolean):
         oa = original
       case 4 =>
         if (oa & 1) == 0 then oamLow = data
-        if oa >= 512 then oam(oIndex) = data
+        if oa >= 512 then oam(oIndex(y)) = data
         else if (oa & 1) != 0 then
-          oam(oa-1) = oamLow
-          oam(oa) = data
+          val addr = oIndex(y)
+          oam(addr-1) = oamLow
+          oam(addr) = data
         oa = (oa+1) & 1023
       case n if n >= 13 && n <= 20 =>
         val bg = (n-13)/2
@@ -123,7 +136,7 @@ final class Ppu(pal: Boolean):
         m7Latch = data
       case 33 => cg = data << 1
       case 34 =>
-        if (cg & 1) == 0 then cgLow = data else palette(cg >> 1) = cgLow | ((data & 127) << 8)
+        if (cg & 1) == 0 then cgLow = data else palette(cgramAddress(x,y)) = cgLow | ((data & 127) << 8)
         cg = (cg+1) & 511
       case 50 =>
         val c = data & 31
@@ -139,9 +152,7 @@ final class Ppu(pal: Boolean):
   private val two = Array(3,7,1,5,0,0,0,0,2,4,6,8)
   private val affine = Array(3,3,1,5,0,0,0,0,2,4,6,8)
   private val single = Array(2,5,0,0,0,0,0,0,1,3,4,6)
-  private val objSizes = Array(8,16,8,32,8,64,16,32,16,64,32,64,16,32,16,32)
   private val main, sub = new Array[Int](512)
-  private val obj = new Array[Int](256)
   private def window(layer: Int,x: Int): Boolean =
     val settings = (r(35+(layer >> 1)) >> (4*(layer & 1))) & 15
     val w1 = (x >= r(38) && x <= r(39)) != ((settings & 1) != 0)
@@ -178,7 +189,7 @@ final class Ppu(pal: Boolean):
     ((c & 7) << 2) | ((c & 56) << 4) | ((c & 192) << 7) |
       ((p & 1) << 1) | ((p & 2) << 5) | ((p & 4) << 10)
 
-  private def background(bg: Int,line: Int,depth: Int,priority: Array[Int]): Unit =
+  private def background(bg: Int,line: Int,depth: Int,priority: Array[Int],from: Int,end: Int): Unit =
     val high = hires
     val big = (r(5) & (16 << bg)) != 0
     val tw = if big || high then 4 else 3
@@ -192,8 +203,8 @@ final class Ppu(pal: Boolean):
     val hori = sx(bg) * scale
     val fine = sx(bg) & 7
     val offsetShift = if (r(5) & 64) != 0 then 4 else 3
-    var x = 0
-    while x < lineWidth do
+    var x = from
+    while x < end do
       val col = x/stride
       val screenX = col-col%mosaic
       var px = screenX+hori
@@ -216,8 +227,8 @@ final class Ppu(pal: Boolean):
       val c = planes(base + t*depth*4 + (py & 7),depth,7-(px & 7))
       if c != 0 then
         val p = (tile >> 10) & 7
-        val color = if depth == 8 then (if (r(48) & 1) != 0 then direct(c,p) else palette(c))
-                    else palette((if mode == 0 then bg*32 else 0) + (p << depth) + c)
+        val color = if depth == 8 then (if (r(48) & 1) != 0 then 0x8000 | direct(c,p) else c)
+                    else (if mode == 0 then bg*32 else 0) + (p << depth) + c
         val hi = (tile >> 13) & 1
         val rank = if bg == 2 && (r(5) & 15) == 9 && hi == 1 then 13 else priority(bg*2+hi)
         val pixel = (rank << 20) | (bg << 16) | color
@@ -225,7 +236,7 @@ final class Ppu(pal: Boolean):
         if stride == 2 then plot(bg,x+1,pixel)
       x += stride
 
-  private def mode7(line: Int,priority: Array[Int]): Unit =
+  private def mode7(line: Int,priority: Array[Int],from: Int,end: Int): Unit =
     def signed(n: Int) = (n << 19) >> 19
     def clip(n: Int) = if (n & 8192) != 0 then n | ~1023 else n & 1023
     val cx = signed(matrix(6))
@@ -239,8 +250,8 @@ final class Ppu(pal: Boolean):
       (matrix(i)*dx & ~63) + (matrix(i+1)*dy & ~63) + (matrix(i+1)*sy7 & ~63) + (c << 8)
     val u = origin(2,cx)
     val v = origin(4,cy)
-    var x = 0
-    while x < lineWidth do
+    var x = from
+    while x < end do
       val col = if lineWidth == 512 then x/2 else x
       val mx = col-col%size
       val xx = if (r(26) & 1) != 0 then 255-mx else mx
@@ -250,83 +261,47 @@ final class Ppu(pal: Boolean):
       if !outside || (r(26) & 64) != 0 then
         val tile = if outside then 0 else vram(((py & 1016) << 4) | ((px >> 3) & 127)) & 255
         val c = vram((tile << 6) | ((py & 7) << 3) | (px & 7)) >> 8
-        if c != 0 then plot(0,x,(priority(0) << 20) | (if (r(48) & 1) != 0 then direct(c,0) else palette(c)))
+        if c != 0 then plot(0,x,(priority(0) << 20) | (if (r(48) & 1) != 0 then 0x8000 | direct(c,0) else c))
         if (r(51) & 64) != 0 && (c & 127) != 0 then
-          plot(1,x,(priority(2+(c >> 7)) << 20) | 65536 | palette(c & 127))
+          plot(1,x,(priority(2+(c >> 7)) << 20) | 65536 | (c & 127))
       x += 1
 
-  private val visible = new Array[Int](32)
-  // OAM evaluation runs forward, tile fetch runs backwards. These limits
-  // affect different ends of the OAM list, including invisible X = -256.
-  private def sprites(line: Int,priority: Array[Int],render: Boolean): Unit =
-    if render then java.util.Arrays.fill(obj,0)
-    val first = if (r(3) & 128) == 0 then 0 else original >> 2
-    val size = r(1) >> 5
-    val interlaced = (r(51) & 2) != 0
-    var count, tiles, i = 0
-    while i < 128 && count < 33 do
-      val n = (first+i) & 127
-      val high = oam(512+n/4) >> (2*(n & 3))
-      val left = oam(n*4) - ((high & 1) << 8)
-      val large = (high & 2) >> 1
-      val w = objSizes(2*size+large)
-      val h = if size == 6 && large == 1 then 64 else if size >= 6 && large == 0 then 32 else w
-      val dy = (line-oam(n*4+1)) & 255
-      if dy < (if interlaced then h/2 else h) && (left == -256 || left+w > 0) then
-        if count < 32 then visible(count) = n else status |= 64
-        count += 1
-      i += 1
-    i = math.min(count,32)-1
-    while i >= 0 && tiles <= 34 do
-      val n = visible(i)
-      val high = oam(512+n/4) >> (2*(n & 3))
-      val left = oam(n*4) - ((high & 1) << 8)
-      val w = objSizes(2*size+((high & 2) >> 1))
-      val attr = oam(n*4+3)
-      val base = ((r(1) & 7) << 13) + (if (attr & 1) == 0 then 0 else (((r(1) >> 3) & 3)+1)*4096)
-      val pal = 128 + ((attr & 14) << 3)
-      val rank = priority(8+((attr >> 4) & 3))
-      var y = (line-oam(n*4+1)) & 255
-      if interlaced then y = y*2+field
-      if (attr & 128) != 0 then y ^= w-1
-      val tile = (oam(n*4+2) + ((y >> 3) << 4)) & 255
-      var start = left
-      while start < left+w && start < 256 && tiles <= 34 do
-        if start > -8 || left == -256 then
-          tiles += 1
-          if tiles > 34 then status |= 128
-          else if render && left != -256 then
-            var x = math.max(0,start)
-            while x < math.min(start+8,256) do
-              val dx = if (attr & 64) != 0 then w-1-(x-left) else x-left
-              val t = (tile & 240) | ((tile+(dx >> 3)) & 15)
-              val c = planes(base+t*16+(y & 7),4,7-(dx & 7))
-              if c != 0 then obj(x) = (rank << 20) | (if pal < 192 then 6 << 16 else 4 << 16) | palette(pal+c)
-              x += 1
-        start += 8
-      i -= 1
-    if render then
-      var x = 0
-      while x < lineWidth do
-        val px = obj(if lineWidth == 512 then x/2 else x)
-        if px != 0 then plot(4,x,px)
-        x += 1
+  private def sprites(line: Int,priority: Array[Int],from: Int,end: Int): Unit =
+    val data = objects.pixels(line)
+    val shift = if lineWidth == 512 then 1 else 0
+    var x = from
+    while x < end do
+      val px = data(x >> shift)
+      if px != 0 then
+        val pal = px & 255
+        val rank = priority(8+(px >> 8))
+        plot(4,x,(rank << 20) | (if pal < 192 then 6 << 16 else 4 << 16) | pal)
+      x += 1
 
   private def mask(rule: Int,inside: Boolean) = rule == 3 || rule == (if inside then 2 else 1)
+  // Keep the palette index through priority selection. Only a winning
+  // pixel drives the palette bus, and direct color bypasses CGRAM.
+  private def resolve(pixel: Int): Int =
+    if (pixel & 0x8000) != 0 then pixel & 32767
+    else
+      paletteBus = pixel & 255
+      palette(paletteBus)
   private def combine(x: Int): Int =
-    if lineWidth == 512 && (x & 1) == 0 then return sub(x) & 32767
+    if lineWidth == 512 && (x & 1) == 0 then return resolve(sub(x))
     val a = main(x)
-    val b = sub(x)
+    val b = sub(if lineWidth == 512 then x-1 else x)
+    val below = resolve(b)
+    val above = resolve(a)
     val inside = (r(48) & 240) != 0 && window(5,if lineWidth == 512 then x >> 1 else x)
     val clip = mask(r(48) >> 6,inside)
-    val color = if clip then 0 else a & 32767
+    val color = if clip then 0 else above
     val op = r(49)
     val layer = (a >> 16) & 7
     if layer == 6 || (op & (1 << layer)) == 0 || mask((r(48) >> 4) & 3, inside) then color
     else
       val useSub = (r(48) & 2) != 0
       val backdrop = (b >> 20) == 0
-      val rhs = if useSub && !backdrop then b else fixed
+      val rhs = if useSub && !backdrop then below else fixed
       val half = if (op & 64) != 0 && !clip && (!useSub || !backdrop) then 1 else 0
       def channel(shift: Int): Int =
         val l = (color >> shift) & 31
@@ -335,51 +310,119 @@ final class Ppu(pal: Boolean):
         math.min(31,math.max(0,c >> half)) << shift
       channel(0) | channel(5) | channel(10)
 
-  private def doubleLine(start: Int): Unit =
-    var x = 255
+  private def doubleLine(start: Int,count: Int): Unit =
+    var x = count-1
     while x >= 0 do
       val c = pixels(start+x)
       pixels(start+2*x) = c
       pixels(start+2*x+1) = c
       x -= 1
 
-  def draw(line: Int,render: Boolean = true): Unit =
+  // Physical coordinates are always 256 dots wide. A high resolution
+  // segment promotes every pixel emitted so far, including this line.
+  private def span(line: Int,left: Int,right: Int,render: Boolean,fetch: Boolean): Unit =
     val start = 512*(if interlace then line*2+field else line)
-    if render && !wideFrame && lineWidth == 512 then
+    val high = lineWidth == 512
+    if render && !wideFrame && high then
       wideFrame = true
       var y = 0
       while y < line do
-        doubleLine(512*y)
+        doubleLine(512*y,256)
         y += 1
+      doubleLine(start,left)
     if (r(0) & 128) != 0 then
-      if !render then return
-      java.util.Arrays.fill(pixels,start,start+512,0xff000000)
+      if render then
+        val scale = if wideFrame then 2 else 1
+        java.util.Arrays.fill(pixels,start+left*scale,start+right*scale,0xff000000)
       return
     val priority = mode match
       case 0 | 1 => normal
       case 6 => single
       case 7 => if (r(51) & 64) != 0 then affine else single
       case _ => two
-    val drawObj = render && ((r(44) | r(45)) & 16) != 0
-    if !drawObj then sprites(line,priority,false)
-    if !render then return
-    java.util.Arrays.fill(main, (5 << 16) | palette(0))
-    java.util.Arrays.fill(sub, (5 << 16) | palette(0))
+    val from = if high then left*2 else left
+    val end = if high then right*2 else right
     val enabled = r(44) | r(45)
-    if mode == 7 then mode7(line+1,priority)
+    val drawObj = (render || fetch) && (enabled & 16) != 0
+    if !render && !fetch then return
+    java.util.Arrays.fill(main,from,end,5 << 16)
+    java.util.Arrays.fill(sub,from,end,5 << 16)
+    if mode == 7 then mode7(line+1,priority,from,end)
     else
       var bg = 0
       while bg < 4 do
         val depth = depths(mode)(bg)
-        if depth > 0 && (enabled & (1 << bg)) != 0 then background(bg,line,depth,priority)
+        if depth > 0 && (enabled & (1 << bg)) != 0 then background(bg,line,depth,priority,from,end)
         bg += 1
-    if drawObj then sprites(line,priority,true)
+    if drawObj then sprites(line,priority,from,end)
     val colors = Ppu.colors(r(0) & 15)
-    var x = 0
-    while x < lineWidth do
-      pixels(start+x) = colors(combine(x))
+    var x = from
+    while x < end do
+      val pixel = colors(combine(x))
+      if render then
+        if wideFrame && !high then
+          pixels(start+2*x) = pixel
+          pixels(start+2*x+1) = pixel
+        else pixels(start+x) = pixel
       x += 1
-    if wideFrame && lineWidth == 256 then doubleLine(start)
+
+  private def selectLine(y: Int): Unit =
+    if scanY != y then
+      scanY = y
+      cursor = 0
+      paletteBus = 0
+
+  private def advanceDisplay(y: Int,end: Int,render: Boolean,fetch: Boolean): Unit =
+    if y <= 0 || y > height then return
+    selectLine(y)
+    if end > cursor then
+      val start = if !render && fetch then end-1 else cursor
+      span(y-1,start,end,render,fetch)
+      cursor = end
+    else if !render && fetch && end > 0 then
+      span(y-1,end-1,end,false,true)
+
+  private[scsnes] def finish(y: Int,render: Boolean): Unit =
+    advanceDisplay(y,256,render,false)
+
+  private def advanceObjects(y: Int,end: Int): Unit =
+    if y < height then objects.advance(y,end,oa,field)
+
+  private[scsnes] def endLine(y: Int): Unit = advanceObjects(y,340)
+
+  private[scsnes] def readAt(reg: Int,x: Int,y: Int,open: Int,latchEnabled: Boolean,render: Boolean): Int =
+    if reg == 56 || reg == 62 then advanceObjects(y,x+1)
+    if reg == 59 && x >= 22 && x < 274 then advanceDisplay(y,x-21,render,true)
+    read(reg,x,y,open,latchEnabled)
+
+  private[scsnes] def writeAt(reg: Int,data: Int,x: Int,y: Int,render: Boolean,previous: Int): Unit =
+    if reg == 0 && ((previous ^ data) & 128) != 0 then
+      advanceObjects(y,x)
+      val old = r(0)
+      r(0) = previous
+      advanceObjects(y,x+1)
+      r(0) = old
+    else if reg <= 4 || reg == 51 then advanceObjects(y,x+1)
+    if y > 0 && y <= height && x >= 22 then
+      val end = (x-21).min(256)
+      // A CPU write to INIDISP briefly exposes the previous data bus
+      // value. Approximate the pulse as one dot, before the new byte.
+      if reg == 0 && x < 278 && ((previous ^ data) & 143) != 0 then
+        advanceDisplay(y,end-1,render,false)
+        val old = r(0)
+        r(0) = previous
+        advanceDisplay(y,end,render,false)
+        r(0) = old
+      else if reg == 34 && (cg & 1) != 0 then
+        advanceDisplay(y,end,render,true)
+      else if reg <= 20 || (reg >= 26 && reg <= 32) || reg >= 35 then
+        advanceDisplay(y,end,render,false)
+    write(reg,data,y,x)
+
+  def draw(line: Int,render: Boolean = true): Unit =
+    objects.begin(line,oa)
+    endLine(line)
+    span(line,0,256,render,false)
 
 object Ppu:
   // Dots 323 and 327 occupy six clocks except on the short NTSC line.

@@ -59,7 +59,7 @@ Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスー�
 
 - `Cpu.scala` は 65C816 の命令、割り込み、ネイティブモードとエミュレーションモードを処理する。`Machine.scala` はバス、WRAM、DMA / HDMA、算術レジスタ、入力、走査線、NTSC / PAL の時間管理を担当する。
 - `Cartridge.scala` は LoROM / HiROM / ExHiROM をヘッダから推定する。最大 8 MiB、8 KiB 単位の連続したダンプと 512 バイトのコピーヘッダに対応。分割・インターリーブされたダンプや特殊なマッパーには未対応。ExHiROM は実ゲーム未検証。
-- `Ppu.scala` は背景モード 0〜7、スプライト、ウィンドウ、色演算、高解像度表示を走査線ごとに描画する。走査線途中のレジスタ変更、スプライト表示限界、インターレース、一部のオフセットや合成処理は近似。
+- `Ppu.scala` は背景モード 0〜7、ウィンドウ、色演算、高解像度表示を処理する。走査線の途中で明るさや表示設定を変えると、その位置で描画を区切る。`PpuObjects.scala` は前の走査線でスプライトを選び、タイルを読み込む。実機のレジスタごとの遅延、インターレース、一部のオフセットや合成処理は近似。
 - `Spc.scala` と `Dsp.scala` は SPC700、タイマ、8 音の BRR、ADSR / GAIN、ノイズ、エコーを処理する。既定では自作の 64 バイトの IPL 互換プログラムを使う。起動 ROM を直接参照するソフト向けに、手元の 64 バイトの IPL を `%USERPROFILE%\.sc-snes\firmware\ipl.rom` に置くこともできる。S-DSP は 1 サンプルを 32 クロックに分けて実行し、音声補間には 4 点ガウス補間を使用。補間途中の 16 ビットのあふれと、エコーの 8 タップ FIR の丸めを再現。起動 ROM の内容を直接読むプログラム、厳密なチップ間同期や DSP タイミングに依存するソフトでは動作や音が異なる場合がある。
 - `SuperFx.scala` は GSU の命令、分岐遅延、キャッシュ、割り込み、2 / 4 / 8 bpp の描画を実装。メモリやキャッシュの待ち時間は近似。
 - `Sa1.scala` はメイン CPU と別に 65C816 を動かす。共有メモリ、割り込み、タイマ、算術演算、ビット読み出し、DMA、キャラクタ変換を実装。バス競合と転送時間の精度には制限がある。
@@ -121,6 +121,7 @@ sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設�
 | [NESER](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) | 41 本で HDMA による解像度切替、色演算・輝度、Mode 7、スプライト、タイル単位のスクロールを検査。スクロールは起動状態とテスト側で BG3VOFS を 0 に設定した状態を比較 |
 | [BS Demo Memory Pack](https://github.com/Krokodyl/bsdemo-mpack/tree/0ff55cce8f0ca0807bad3911b7fbf9d0dc84f9fe) | BIOS を使わずに `.bs` を起動し、コントローラで時刻を表示。2 月 29 日から 3 月 1 日への切り替わりを検査 |
 | [Tobu Tobu Girl（Tangram Games）](https://tangramgames.dk/tobutobugirl/) | [公開版](https://github.com/gbdev/database/tree/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/tobutobugirl) を SGB で実行。タイトル、Plains の選択、プレイヤーの移動と上スクロールを 5 画面で照合し、プレイ中の PCM 出力も検査 |
+| [undisbeliever](https://github.com/undisbeliever/snes-test-roms) | 47 本で CPU・HDMA による表示切替とスプライトの欠け、VRAM のアドレス変換、Mode 7、文字描画、スクロール、ウィンドウを検査 |
 | [Mooneye](https://github.com/Gekkio/mooneye-test-suite/tree/443f6e1) | GB 側で SGB 向け 67 本とメモリ切替 28 本を実行し、終了位置と合格を表すレジスタ 6 個の値を照合 |
 | [blargg の GB 診断](https://github.com/retrio/gb-test-roms/tree/c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15) | SGB で CPU、命令時間、メモリアクセス 2 本、HALT、音源の 6 本を実行し、SNES 側の合格画面全体を照合 |
 | [BeagleSatella](https://github.com/hendersa/BeagleSatellaviewTestRom/tree/d3de8564e4c46db83116f7c2926ca61e42b90a77) | コントローラで 2 系統のチャンネル番号を変更し、レジスタと画面に読み戻した値を検査 |

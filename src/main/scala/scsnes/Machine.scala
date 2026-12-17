@@ -54,7 +54,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
   private var rendered, video = false
   private def finishLine(): Unit =
     if !rendered && line > 0 && !vblank then
-      ppu.draw(line-1,video)
+      ppu.finish(line,video)
       rendered = true
   private var pendingH, setupH = false
   private var dmaOffset, dmaMask, dmaIndex, dmaTime = 0
@@ -192,20 +192,25 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     val bank = addr >>> 16
     val lo = addr & 65535
     val v = value & 255
+    val previous = busValue
     busValue = v
     if bank == 126 || bank == 127 then wram(addr & 131071) = v.toByte
     else if bs != null && bs.access(addr,busValue,v) >= 0 then ()
     else if expansion != null && ((bank & 64) != 0 || lo >= 0x4800 || (lo >= 0x2200 && lo < 0x4000)) then
       expansion.writeHost(addr,v)
     else if (bank & 64) == 0 && lo < 0x6000 then
-      if lo < 0x2000 then wram(lo) = v.toByte else writeIO(lo,v)
+      if lo < 0x2000 then wram(lo) = v.toByte else writeIO(lo,v,previous)
     else
       val index = cart.ramIndex(bank,lo)
       if index >= 0 then cart.ram(index) = v.toByte
 
   private def readIO(reg: Int): Int = reg match
     case 0x2137 if io(0x201) < 128 => busValue
-    case r if r >= 0x2100 && r <= 0x213f => ppu.read(r & 63,hdot(readTime),verticalLine(readTime),busValue,io(0x201) >= 128)
+    case r if r >= 0x2100 && r <= 0x213f =>
+      if running && readTime >= lineLength then
+        finishLine()
+        ppu.endLine(line)
+      ppu.readAt(r & 63,hdot(readTime),verticalLine(readTime),busValue,io(0x201) >= 128,video)
     case r if r >= 0x2140 && r <= 0x217f =>
       syncAudioPort()
       apu.output(r & 3)
@@ -239,8 +244,15 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     case r if r >= 0x4214 && r <= 0x4217 || r >= 0x4300 && r < 0x4380 => io(r & 1023)
     case _ => busValue
 
-  private def writeIO(reg: Int, v: Int): Unit = reg match
-    case r if r >= 0x2100 && r < 0x2134 => ppu.write(r & 63,v,verticalLine(cycleTime))
+  private def writeIO(reg: Int, v: Int,previous: Int): Unit = reg match
+    case r if r >= 0x2100 && r < 0x2134 =>
+      val t = cycleTime
+      if !running then ppu.write(r & 63,v,0)
+      else
+        if t >= lineLength then
+          finishLine()
+          ppu.endLine(line)
+        ppu.writeAt(r & 63,v,hdot(t),verticalLine(t),video,previous)
     case r if r >= 0x2140 && r <= 0x217f =>
       syncAudioPort()
       apu.input(r & 3) = v
@@ -304,8 +316,13 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       ((source >>> 17) == 0x3f || ((source & 0x400000) == 0 && lo < 8192))
     waitClocks += 4
     if (io(c) & 128) == 0 then
+      // The A-bus read and B-bus write share a DMA slot. INIDISP
+      // sees the byte from before this transfer during its write pulse.
+      val previous = busValue
       val data = if blocked then 0 else read(source)
-      if !wramConflict then write(port,data)
+      if !wramConflict then
+        busValue = previous
+        write(port,data)
     else
       val data = if wramConflict then 0 else read(port)
       if !blocked then write(source,data)
@@ -538,9 +555,10 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
         if io(0x201) >= 128 then ppu.latch(light,line)
       if light >= 0 && light*4 < 1096 then detect()
       slice(1096)
-      finishLine()
       if light*4 >= 1096 then detect()
       slice(length)
+      finishLine()
+      ppu.endLine(line)
       if hRequest != Int.MaxValue then
         dmaOffset = 0
         horizontal(false)

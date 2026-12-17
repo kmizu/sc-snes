@@ -1,0 +1,147 @@
+package scsnes
+
+class RasterSuite extends munit.FunSuite:
+  private val red = 0xffff0000
+  private val blue = 0xff0000ff
+  private val black = 0xff000000
+
+  private def display(): Ppu =
+    val p = new Ppu(false)
+    p.beginFrame()
+    p.palette(0) = 31
+    p.write(0,15)
+    p
+
+  test("Multiple INIDISP writes preserve earlier dots, including the previous bus pulse"):
+    val p = display()
+    p.writeAt(0,5,42,1,true,0)
+    p.writeAt(0,128,72,1,true,128)
+    p.writeAt(0,15,112,1,true,15)
+    p.finish(1,true)
+    for x <- 0 until 256 do
+      val c = if x < 20 || x > 90 then red else if x == 20 || x > 50 then black else 0xff550000
+      assertEquals(p.pixels(x),c,s"x=$x")
+
+  test("COLDATA and color window boundaries only affect the remaining part of the row"):
+    val p = display()
+    p.write(49,32)
+    p.write(37,0x20)
+    p.write(38,100)
+    p.write(39,119)
+    p.writeAt(50,0x9f,61,1,true,0)
+    p.writeAt(48,0x80,101,1,true,0)
+    p.writeAt(49,0,131,1,true,0)
+    p.finish(1,true)
+    for x <- 0 until 256 do
+      val c = if x < 40 || x >= 120 then red else if x < 100 then 0xffff00ff else if x < 110 then blue else black
+      assertEquals(p.pixels(x),c,s"x=$x")
+
+  private def bg(p: Ppu): Unit =
+    p.write(44,1)
+    p.write(7,4)
+    p.palette(1) = 31 << 10
+    java.util.Arrays.fill(p.vram,0,8,255)
+
+  test("Switching pseudo-hires twice preserves the line prefix and all previous lines"):
+    val p = display()
+    bg(p)
+    p.finish(1,true)
+    p.writeAt(51,8,53,2,true,0)
+    p.writeAt(51,0,149,2,true,0)
+    p.finish(2,true)
+    assertEquals(p.width,512)
+    for x <- 0 until 512 do
+      assertEquals(p.pixels(x),blue)
+      assertEquals(p.pixels(512+x),if x >= 64 && x < 256 && x%2 == 0 then red else blue)
+
+  test("CGRAM follows the winning pixel during display even when the frame is skipped"):
+    for video <- Seq(true,false) do
+      val p = display()
+      bg(p)
+      p.palette(4) = 0x1234
+      p.write(33,4)
+      assertEquals(p.readAt(59,22,1,0,true,video),0)
+      assertEquals(p.readAt(59,24,1,0,true,video),124)
+      p.writeAt(34,0x41,26,1,video,0)
+      p.writeAt(34,0,30,1,video,0)
+      assertEquals(p.palette(1),0x41)
+      assertEquals(p.palette(5),0)
+      p.writeAt(44,0,40,1,video,0)
+      p.writeAt(33,4,45,1,video,0)
+      assertEquals(p.readAt(59,50,1,0,true,video),31)
+      assertEquals(p.readAt(59,274,1,0,true,video),0x12)
+      p.finish(1,video)
+      if video then
+        assertEquals(p.pixels(8),blue)
+        assertEquals(p.pixels(9),0xff081000)
+        assertEquals(p.pixels(19),red)
+
+  private def sprite(): Ppu =
+    val p = display()
+    for n <- 0 until 128 do p.oam(n*4+1) = 128
+    p.oam(12) = 30
+    p.oam(13) = 0
+    p.palette(129) = 31 << 10
+    java.util.Arrays.fill(p.vram,0,8,255)
+    p.write(44,16)
+    p
+
+  test("The previous line supplies OBJ pixels and a one-dot blank can skip evaluation"):
+    for pulse <- Seq(6,8,270,271) do
+      val p = sprite()
+      p.writeAt(0,15,pulse,0,true,143)
+      p.endLine(0)
+      p.oam(12) = 100
+      p.vram(0) = 0
+      p.finish(1,true)
+      assertEquals(p.pixels(30),if pulse == 6 || pulse == 270 then red else blue,s"dot=$pulse")
+      assertEquals(p.pixels(100),red)
+      p.endLine(1)
+      p.finish(2,true)
+      assertEquals(p.pixels(100+512),blue)
+
+  test("OAM low and high ports alias the evaluated object and retain the CPU pointer"):
+    val p = sprite()
+    p.write(2,30)
+    assertEquals(p.readAt(56,20,0,0,true,false),30)
+    assertEquals(p.readAt(56,22,0,0,true,false),0)
+    p.writeAt(4,77,24,0,false,0)
+    p.writeAt(4,4,26,0,false,0)
+    assertEquals(p.oam(12),77)
+    assertEquals(p.oam(13),4)
+    assertEquals(p.oam(62),0)
+    p.writeAt(3,1,32,0,false,0)
+    p.writeAt(4,42,36,0,false,0)
+    assertEquals(p.oam(512),42)
+    p.writeAt(0,128,38,0,false,128)
+    p.writeAt(4,5,40,0,false,0)
+    assertEquals(p.oam(541),5)
+
+  test("Range and time overflow are observable at different phases without rendering"):
+    val p = display()
+    p.write(1,3 << 5)
+    def flags(x: Int) = p.readAt(62,x,0,0,true,false) & 192
+    assertEquals(flags(62),0)
+    assertEquals(flags(64),64)
+    assertEquals(flags(337),64)
+    assertEquals(flags(338),192)
+    p.beginFrame()
+    assertEquals(flags(0),0)
+
+  test("CPU writes to INIDISP while the beam is moving change the first visible row"):
+    val rom = new Array[Byte](65536)
+    rom(0x7fd5) = 32
+    rom(0x7fd7) = 6
+    rom(0x7ffd) = 0x80.toByte
+    // NOPs reach the first picture line, STA turns brightness down, STP holds it.
+    val program = Array.fill(110)(0xea) ++ Array(0xa9,5,0x8d,0,0x21,0xdb)
+    program.indices.foreach(i => rom(i) = program(i).toByte)
+    val m = new Machine(Cartridge.parse(rom))
+    m.ppu.write(0,15)
+    m.ppu.palette(0) = 31
+    m.frame(true)
+    val row = m.ppu.pixels.take(256)
+    assertEquals(row.head,red)
+    assertEquals(row.last,0xff550000)
+    assertEquals(row.count(_ == 0xff110000),1)
+    assertEquals(m.ppu.pixels(512),0xff550000)

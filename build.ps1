@@ -85,6 +85,13 @@ try {
             Get-CheckedRomFile "$base/$relative" "$path/$(Split-Path -Leaf $relative)" $hash
         }
         $tasks += 'Test / runMain scsnes.PpuChecks'
+        $path = Join-Path $romdir 'raster'
+        New-Item -ItemType Directory -Path $path -Force | Out-Null
+        foreach ($line in Get-Content project/raster.sha256) {
+            $hash,$relative = $line -split '  ',2
+            Get-CheckedRomFile "$base/$relative" "$path/$(Split-Path -Leaf $relative)" $hash
+        }
+        $tasks += 'Test / runMain scsnes.RasterChecks'
         $path = Join-Path $romdir 'timing'
         New-Item -ItemType Directory -Path $path -Force | Out-Null
         foreach ($line in Get-Content project/timing.sha256) {

@@ -12,13 +12,16 @@ enum Mapping(val header: Int):
   case ExHiROM extends Mapping(0x40ffc0)
 
 final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmwareDir: Option[Path],
-    val turbo: Option[SufamiTurbo] = None):
+    val turbo: Option[SufamiTurbo] = None, val bs: Option[BsMedia] = None):
+  private val mcc = bs.exists(_.mcc)
+  val pack = bs.flatMap(_.pack)
+  def channels: Path = firmwareDir.getOrElse(NecFirmware.home).resolve("satellaview")
   private val h = mapping.header
-  val title = turbo.fold(new String(rom, h, 21, Charset.forName("Windows-31J")).trim)(_.title)
-  val region = if turbo.isDefined then 0 else rom(h + 25) & 255
+  val title = turbo.fold(new String(rom, h, if bs.exists(_.direct.isDefined) then 16 else 21, Charset.forName("Windows-31J")).trim)(_.title)
+  val region = if mcc || turbo.isDefined then 0 else rom(h + 25) & 255
   val pal = (region >= 2 && region <= 12) || region == 17
-  val chip = if turbo.isDefined then 0 else rom(h + 22) & 255
-  val fast = turbo.isDefined || (rom(h + 21) & 16) != 0
+  val chip = if mcc || turbo.isDefined then 0 else rom(h + 22) & 255
+  val fast = mcc || turbo.isDefined || (rom(h + 21) & 16) != 0
   val cx4 = chip == 0xf3 && mapping == Mapping.LoROM
   val st018 = chip == 0xf5 && mapping == Mapping.LoROM
   val ipl = firmwareDir.map(_.resolve("ipl.rom")).filter(Files.isRegularFile(_)).map { path =>
@@ -53,7 +56,9 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
   private val seta = necBoard.exists(_.seta)
   val supported = armFirmware.nonEmpty || necFirmware.nonEmpty || chip <= 2 || cx4 || spc7110 || rtc.nonEmpty || obc1 || sdd1 || superFx || sa1 || dsp1 || dsp2
   val hardware =
-    if turbo.nonEmpty then "Sufami Turbo"
+    if mcc then "Satellaview BS-X"
+    else if bs.nonEmpty then (if sa1 then "SA-1" else mapping.toString) + " + BS Memory"
+    else if turbo.nonEmpty then "Sufami Turbo"
     else if st018 then "ST018"
     else if cx4 then "CX4"
     else if epson.nonEmpty then "SPC7110 + RTC-4513"
@@ -68,9 +73,10 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
     else if necBoard.nonEmpty then necBoard.get.file.toUpperCase(Locale.ROOT)
     else mapping.toString
   def clockDirty: Boolean = rtc.exists(_.dirty) || epson.exists(_.dirty)
-  val battery = st018 || turbo.exists(_.ram.nonEmpty) || seta || spc7110 || rtc.nonEmpty || obc1 || chip == 2 || chip == 5 || chip == 0x15 || chip == 0x1a || chip == 0x35 || chip == 0x45
+  val battery = mcc || st018 || turbo.exists(_.ram.nonEmpty) || seta || spc7110 || rtc.nonEmpty || obc1 || chip == 2 || chip == 5 || chip == 0x15 || chip == 0x1a || chip == 0x35 || chip == 0x45
   private val exponent =
-    if seta then 2
+    if mcc then 5
+    else if seta then 2
     else if obc1 || spc7110 then 3
     else if superFx then
       val size = rom(h-3) & 255
@@ -115,6 +121,13 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
     else -1
 
   def restore(dir: Path): Unit =
+    pack.foreach { p =>
+      val file = dir.resolve(p.id+".bsflash")
+      if Files.exists(file) then
+        require(Files.size(file) == p.data.length,"BS Memory size")
+        Files.readAllBytes(file).copyToArray(p.data)
+        p.dirty = false
+    }
     for (key,start,length) <- saves do
       val file = dir.resolve(key + ".srm")
       if Files.exists(file) then
@@ -142,6 +155,10 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
         Files.write(tmp, bytes)
         Files.move(tmp, dir.resolve(key + extension), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
       finally Files.deleteIfExists(tmp)
+    pack.filter(_.dirty).foreach { p =>
+      persist(".bsflash",p.data,p.id)
+      p.dirty = false
+    }
     for (key,start,length) <- saves do persist(".srm",ram.slice(start,start+length),key)
     epson.filter(_.dirty).foreach { r =>
       persist(".rtc",r.snapshot())
@@ -156,13 +173,22 @@ object Cartridge:
   private[scsnes] def digest(data: Array[Byte]): String =
     java.util.HexFormat.of.formatHex(MessageDigest.getInstance("SHA-256").digest(data))
   private val limit = 8 * 1024 * 1024 + 512
-  private def supported(s: String) = s.endsWith(".smc") || s.endsWith(".sfc") || s.endsWith(".fig") || s.endsWith(".st")
+  private def supported(s: String) = s.endsWith(".smc") || s.endsWith(".sfc") || s.endsWith(".fig") || s.endsWith(".st") || s.endsWith(".bs")
   def load(file: Path): Cartridge = load(file,NecFirmware.home)
-  def load(file: Path,firmwareDir: Path): Cartridge = parse(read(file),Some(firmwareDir))
+  def load(file: Path,firmwareDir: Path): Cartridge =
+    val (bytes,name) = read(file)
+    parse(bytes,Some(firmwareDir),name.endsWith(".bs"))
   def pair(first: Path,second: Path,firmwareDir: Path = NecFirmware.home): Cartridge =
-    val t = SufamiTurbo.load(normalize(read(first)),Some(normalize(read(second))),firmwareDir)
-    new Cartridge(t.bios,Mapping.LoROM,None,Some(t))
-  private def read(file: Path): Array[Byte] =
+    val base = normalize(read(first)._1)
+    val other = normalize(read(second)._1)
+    if SufamiTurbo.matches(base) then
+      val t = SufamiTurbo.load(base,Some(other),firmwareDir)
+      new Cartridge(t.bios,Mapping.LoROM,None,Some(t))
+    else
+      val cart = parse(base,Some(firmwareDir))
+      val slot = cart.bs.filter(_.pack.isEmpty).getOrElse(throw new IllegalArgumentException("No BS Memory slot"))
+      new Cartridge(base,cart.mapping,Some(firmwareDir),bs=Some(slot.copy(pack=Some(new BsMemory(other)))))
+  private def read(file: Path): (Array[Byte],String) =
     val name = file.getFileName.toString.toLowerCase(Locale.ROOT)
     val input = Files.newInputStream(file)
     try
@@ -173,9 +199,9 @@ object Cartridge:
           while entry != null && (entry.isDirectory || !supported(entry.getName.toLowerCase(Locale.ROOT))) do
             entry = zip.getNextEntry
           require(entry != null, "ZIP")
-          zip.readNBytes(limit + 1)
+          (zip.readNBytes(limit + 1),entry.getName.toLowerCase(Locale.ROOT))
         finally zip.close()
-      else input.readNBytes(limit + 1)
+      else (input.readNBytes(limit + 1),name)
     finally input.close()
 
   def parse(bytes: Array[Byte]): Cartridge = parse(bytes,None)
@@ -185,8 +211,20 @@ object Cartridge:
     require(data.length >= 32768 && data.length <= limit-512 && data.length % 1024 == 0, "ROM size")
     data
 
-  private def parse(bytes: Array[Byte],firmwareDir: Option[Path]): Cartridge =
+  private def parse(bytes: Array[Byte],firmwareDir: Option[Path],bsFile: Boolean = false): Cartridge =
     val data = normalize(bytes)
+    def dir = firmwareDir.getOrElse(NecFirmware.home)
+    if BsMedia.bios(data) then
+      return new Cartridge(data,Mapping.LoROM,firmwareDir,bs=Some(BsMedia(true,None,None)))
+    val header = BsMedia.header(data)
+    if bsFile || header.nonEmpty then
+      val pack = new BsMemory(data)
+      val bios = firmwareDir.flatMap(BsMedia.firmware)
+      val direct = if bios.isDefined then None else
+        header.filter(m => data(m.header+61) < 0 && (data(m.header+25) & 0x60) == 0)
+      if bios.isEmpty && direct.isEmpty then throw new BsMedia.MissingBios(dir.resolve(BsMedia.file))
+      val slot = BsMedia(true,direct,Some(pack))
+      return new Cartridge(bios.getOrElse(data),direct.getOrElse(Mapping.LoROM),firmwareDir,bs=Some(slot))
     if SufamiTurbo.matches(data) then
       val t = SufamiTurbo.load(data,None,firmwareDir.getOrElse(NecFirmware.home))
       return new Cartridge(t.bios,Mapping.LoROM,None,Some(t))
@@ -207,4 +245,5 @@ object Cartridge:
       s
     val selected = Mapping.values.filter(_.header + 64 <= data.length).maxBy(score)
     require(score(selected) > 0, "ROM header / RESET")
-    new Cartridge(data,selected,firmwareDir)
+    val slot = Option.when(BsMedia.slot(data,selected.header))(BsMedia(false,None,None))
+    new Cartridge(data,selected,firmwareDir,bs=slot)

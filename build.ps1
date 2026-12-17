@@ -61,6 +61,7 @@ try {
             $hash,$relative = $line -split '  ',2
             Get-CheckedRomFile "$base/$relative" "$path/$(Split-Path -Leaf $relative)" $hash
         }
+        Get-CheckedRomFile 'https://raw.githubusercontent.com/hendersa/BeagleSatellaviewTestRom/d3de8564e4c46db83116f7c2926ca61e42b90a77/prebuilt/BeagleSatellaTest.sfc' "$path/BeagleSatellaTest.sfc" '32336911151FD75F203F56705F58ADF6AE8AA89F29A058418F19495285BCF8C4'
         $tasks += 'Test / runMain scsnes.HardwareChecks'
         $path = Join-Path $romdir 'ppu'
         New-Item -ItemType Directory -Path $path -Force | Out-Null

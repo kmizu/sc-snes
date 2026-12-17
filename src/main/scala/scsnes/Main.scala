@@ -176,7 +176,7 @@ class Player extends Application:
     paint()
 
   private def save(): Unit = current.foreach { m =>
-    if m.cart.battery && (!Arrays.equals(m.cart.ram,snapshot) || m.cart.clockDirty) then
+    if m.cart.pack.exists(_.dirty) || (m.cart.battery && (!Arrays.equals(m.cart.ram,snapshot) || m.cart.clockDirty)) then
       m.cart.save(saves)
       snapshot = m.cart.ram.clone()
   }
@@ -205,15 +205,19 @@ class Player extends Application:
     e.printStackTrace()
     alert(Alert.AlertType.ERROR,heading,Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
 
-  private def choose(pair: Boolean = false): Unit = suspend {
+  private def choose(pair: Boolean = false,pack: Boolean = false): Unit = suspend {
     val fc = new FileChooser
-    fc.setTitle(if pair then tr("スーファミターボ  ·  スロットA","Sufami Turbo  ·  Slot A") else tr("ROMを開く","Open ROM"))
-    fc.getExtensionFilters.add(new FileChooser.ExtensionFilter("SNES ROM","*.sfc","*.smc","*.fig","*.st","*.zip"))
+    fc.setTitle(
+      if pack then tr("BS-X本体または対応ゲームを開く","Open BS-X base or compatible game")
+      else if pair then tr("スーファミターボ  ·  スロットA","Sufami Turbo  ·  Slot A")
+      else tr("ROMを開く","Open ROM"))
+    fc.getExtensionFilters.add(new FileChooser.ExtensionFilter("SNES ROM","*.sfc","*.smc","*.fig","*.st","*.bs","*.zip","BS-X.bin"))
     val dir = Path.of(pref.get("dir",sys.props("user.home")))
     if Files.isDirectory(dir) then fc.setInitialDirectory(dir.toFile)
     Option(fc.showOpenDialog(stage)).foreach { f =>
-      if pair then
-        fc.setTitle(tr("スーファミターボ  ·  スロットB","Sufami Turbo  ·  Slot B"))
+      if pair || pack then
+        fc.setTitle(if pack then tr("メモリーパックを開く","Open BS Memory Pack")
+                    else tr("スーファミターボ  ·  スロットB","Sufami Turbo  ·  Slot B"))
         fc.setInitialDirectory(f.getParentFile)
         Option(fc.showOpenDialog(stage)).foreach(b => load(f.toPath,Some(b.toPath)))
       else load(f.toPath)
@@ -252,12 +256,16 @@ class Player extends Application:
       pref.put("dir",path.get.getParent.toString)
       startGame()
     catch
+      case e: BsMedia.MissingBios =>
+        alert(Alert.AlertType.WARNING,tr("BS-XのBIOSが必要","BS-X BIOS required"),
+          tr("手元の1 MiBのBS-X BIOSを次の場所に置いて、もう一度開いてな。","Place your 1 MiB BS-X BIOS here and reopen the pack.") + s"\n\n${e.path}")
       case e: SufamiTurbo.MissingBios =>
         alert(Alert.AlertType.WARNING,tr("スーファミターボのBIOSが必要","Sufami Turbo BIOS required"),
           tr("手元の256 KiBのBIOSを次の場所に置いて、もう一度開いてな。","Place your 256 KiB BIOS here and reopen the ROM.") + s"\n\n${e.path}")
       case NonFatal(e) => problem(tr("ROMやセーブデータを読み書きできなかったよ","Could not open ROM or access save data"),e)
 
   private def startGame(): Unit =
+    current.foreach(_.connectReceiver(pref.getBoolean("bsReceiver",false)))
     configurePorts()
     if audio.isEmpty then
       try audio = Some(new Sound)
@@ -321,6 +329,7 @@ class Player extends Application:
     unloadItem.setOnAction(_ => unload())
     file.getItems.addAll(item(tr("ROMを開く…","Open ROM…"),"Ctrl+O")(choose()),recent,unloadItem,
       item(tr("スーファミターボを2本開く…","Open Sufami Turbo pair…"))(choose(true)),
+      item(tr("ゲームとBSメモリーパックを開く…","Open game with BS Memory Pack…"))(choose(pack=true)),
       new SeparatorMenuItem,item(tr("終了","Quit"),"Ctrl+Q")(stage.close()))
     val game = new Menu(tr("ゲーム","Game"))
     pauseItem.setOnAction(_ => pause())
@@ -382,6 +391,15 @@ class Player extends Application:
       current.foreach(_.ports(1).turbo = turbo.isSelected)
     }
     input.getItems.add(turbo)
+    val receiver = new CheckMenuItem(tr("サテラビュー受信機を接続","Connect Satellaview receiver"))
+    val attached = current.exists(_.cart.bs.nonEmpty)
+    receiver.setSelected(attached || pref.getBoolean("bsReceiver",false))
+    receiver.setDisable(attached)
+    receiver.setOnAction { _ =>
+      pref.putBoolean("bsReceiver",receiver.isSelected)
+      current.foreach(_.connectReceiver(receiver.isSelected))
+    }
+    input.getItems.add(receiver)
     val locale = new Menu(tr("言語","Language"))
     def language(japanese: Boolean): Unit =
       ja = japanese
@@ -407,7 +425,7 @@ class Player extends Application:
     pauseItem.setText(if paused then tr("再開","Resume") else tr("一時停止","Pause"))
     overlay.setText(tr("一時停止","Paused"))
     open.setText(tr("▶   ROMを開く","▶   Open ROM"))
-    hint.setText(tr("ここにROMをドロップ   ·   SFC / SMC / FIG / ST / ZIP","Drop a ROM here   ·   SFC / SMC / FIG / ST / ZIP"))
+    hint.setText(tr("ここにROMをドロップ   ·   SFC / SMC / FIG / ST / BS / ZIP","Drop a ROM here   ·   SFC / SMC / FIG / ST / BS / ZIP"))
     state.setText(if idle then tr("●  待機中","●  Ready") else if paused || (autoPause && !stage.isFocused) then tr("Ⅱ  一時停止","Ⅱ  Paused") else tr("●  実行中","●  Playing"))
     val pair = slotB.fold("")(b => " + "+b.getFileName)
     stage.setTitle(path.fold("sc-snes")(f => s"${f.getFileName}$pair   —   sc-snes"))

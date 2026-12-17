@@ -5,12 +5,19 @@ Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスー�
 ## 起動
 
 1. Windows 10 / 11 x64 で `sc-snes.exe` だけを好きなフォルダに置いてダブルクリックする。インストール、手動での展開、Java の事前準備は不要。
-2. 「ROMを開く」かドラッグ＆ドロップで `.sfc`、`.smc`、`.fig`、`.st`、`.zip` を指定する。ZIP 内は最初に見つかった対応ファイルを使う。コマンドラインからは `sc-snes.exe "C:\Games\game.sfc"` でも起動できる。
+2. 「ROMを開く」かドラッグ＆ドロップで `.sfc`、`.smc`、`.fig`、`.st`、`.bs`、`.zip` を指定する。ZIP 内は最初に見つかった対応ファイルを使う。コマンドラインからは `sc-snes.exe "C:\Games\game.sfc"` でも起動できる。
 3. 初回は OS の言語が日本語なら日本語、それ以外は英語。「言語 / Language」からいつでも変更できる。
 
 起動中は同梱ランタイムなどを `%TEMP%\sc-snes-<ランダムなID>` に一時展開する（約 130 MB）。通常終了時にこの一時フォルダを削除する。EXE の隣にファイルを作る必要はない。セーブデータと設定は別に保持される。
 
 スーファミターボは 256 KiB の BIOS を手元で用意し、`%USERPROFILE%\.sc-snes\firmware\stbios.bin` に置く。1 本なら通常の「ROMを開く」を使う。2 本なら「ファイル」→「スーファミターボを2本開く…」で A、B の順に選ぶか、`sc-snes.exe "A.st" "B.st"` を実行する。先頭 1 MiB が BIOS とそのミラーで、続いて A、オフセット 2 MiB から B が入った結合イメージも読める。セーブはミニカセットごとに分ける。同じ内容の 2 本を使う場合のみ、B のファイル名を `<SHA-256>.p2.srm` にする。
+
+### サテラビュー（試験対応）
+
+- 手元の 1 MiB の BS-X BIOS を `%USERPROFILE%\.sc-snes\firmware\BS-X.bin` に置いてから、メモリーパックの `.bs` または ZIP を開く。BIOS 単体も開ける。BIOS がない場合は、通常のリセットベクタを持ち、フラッシュ上で実行する形式のパックに限り直接起動を試みる。BIOS の初期化に依存するソフトには BIOS が必要。
+- 対応ゲームとデータパックを組み合わせる場合は「ファイル」→「ゲームとBSメモリーパックを開く…」で本体、パックの順に選ぶ。コマンドラインでは `sc-snes.exe "base.sfc" "pack.bs"`。パックは 128 KiB、256 KiB、512 KiB、1 MiB、2 MiB、4 MiB に対応する。
+- 変更されたパックの内容は `saves\<元パックのSHA-256>.bsflash` に保存する。元のファイルには書き込まない。本体の SRAM は本体 ROM 単位の `.srm` に保存する。BS-X BIOS を使う場合は別のパックでも同じ BIOS の SRAM を共有する。
+- ローカルの受信データは `firmware\satellaview\BSX0124-0.bin` のように、チャンネル番号を 4 桁の 16 進数、通番を 0 始まりの 10 進数にして置く。各ファイルは最大 8 MiB、1 パケット分のヘッダ付きデータ。22 バイトずつ受信し、次の通番がなければ 0 に戻る。チャンネル 0 は PC の現地時刻を使う。通常の ROM でも「入力」→「サテラビュー受信機を接続」で受信機を有効にできる。実際の衛星放送やサウンドリンク音声の受信には対応していない。
 
 すぐに試せる公開作品に [Space Rescue Squad](https://github.com/undisbeliever/space-rescue-squad/releases/tag/game-jam-v1.1) と [GothicVania](https://github.com/donth77/snes-homebrew/releases/tag/v1.0.0) がある。
 
@@ -106,6 +113,7 @@ sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設�
 | [SPC700 と S-DSP](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) | PeterLemon 7 本で 81 命令コード、blargg 3 本でタイマー、メモリのアクセス時点、S-DSP の再生中の BRR 書き換えや各レジスタのタイミングを検査。2010 年の診断 ROM 12 本でポートからの命令実行、RAM の保護、タイマーの速度と停止を検査。`spc_smp` は IPL 照合までの進行を検査 |
 | [CPU・IRQ・NMI・HDMA](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100/KungFuFurby-test-ROMs) | 13 本でスタック転送、割り込みの発生・解除、発生時のバス読み出し、タイマー設定変更、HDMA の初期化・同期・通常 DMA との競合を検査。IRQ と NMI のカウンタ記録を各 4,096 バイト照合 |
 | [NESER](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) | 41 本で HDMA による解像度切替、色演算・輝度、Mode 7、スプライト、タイル単位のスクロールを検査。スクロールは起動状態とテスト側で BG3VOFS を 0 に設定した状態を比較 |
+| [BeagleSatella](https://github.com/hendersa/BeagleSatellaviewTestRom/tree/d3de8564e4c46db83116f7c2926ca61e42b90a77) | コントローラで 2 系統のチャンネル番号を変更し、レジスタと画面に読み戻した値を検査 |
 | [SNES_stuff](https://github.com/bbbradsmith/SNES_stuff) | ctrltest_simple の B / A 入力表示、dizworld の Mode 7、twoship の表示、noise31 の PCM を確認 |
 | USB 入力 | SDL 仮想パッド 2 台で軸・ハット・ボタン・割り当て変更・切断、8 台でマルチタップ 2 台分のシリアル読み取りを検証。Logicool Cordless RumblePad 2 の実機で SNES の全 12 入力を検出。複数同時押しを含む JOY1 の読出しを確認 |
 | [PeterLemon/SNES](https://github.com/PeterLemon/SNES/tree/master/CHIP/GSU) | 31 本で PASS 表示を検出、9 本でピクセル・直線・多角形を検査 |

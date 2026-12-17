@@ -53,6 +53,8 @@ final class ProbePlayer extends Player:
       click(4,0)
       require(bar.getMenus.get(0).getText == "ファイル")
       require(bar.getMenus.get(0).getItems.get(3).getText.contains("スーファミターボ"))
+      require(bar.getMenus.get(0).getItems.get(4).getText.contains("BSメモリーパック"))
+      require(bar.getMenus.get(3).getItems.get(4).getText.contains("サテラビュー"))
     }
     later(2450) {
       if getParameters.getRaw.size > 0 then require(stage.getTitle.contains(".sfc"))
@@ -68,6 +70,8 @@ final class ProbePlayer extends Player:
     later(3300) {
       require(stage.getTitle == "sc-snes" && bar.getMenus.get(0).getText == "File")
       require(bar.getMenus.get(0).getItems.get(3).getText.contains("Sufami Turbo"))
+      require(bar.getMenus.get(0).getItems.get(4).getText.contains("BS Memory Pack"))
+      require(bar.getMenus.get(3).getItems.get(4).getText.contains("Satellaview"))
       capture(stage,"english")
       click(4,0)
     }

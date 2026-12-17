@@ -13,6 +13,40 @@ object HardwareChecks:
     def bytes(m: Machine,at: Int,n: Int): String =
       java.util.HexFormat.of.formatHex(m.wram,at,at+n)
 
+    // Use BeagleSatella's register editor as an ordinary cartridge with
+    // the receiver attached. B only edits a cached bit, Y writes and X
+    // reloads the hardware value. Verify both on-screen columns and ports.
+    val bs = load("BeagleSatellaTest")
+    bs.connectReceiver(true)
+    step(bs,100)
+    def press(button: Int): Unit =
+      bs.pads(0) = button
+      step(bs,6)
+      bs.pads(0) = 0
+      step(bs,15)
+    def checkChannels(left: Int,right: Int): Unit =
+      for (at,value) <- List(0xa5 -> left,0xb4 -> right); bit <- 0 until 8 do
+        require((bs.ppu.vram(at+bit)&255) == 0x26+((value >> (7-bit))&1),"BeagleSatella channel display")
+    press(0x1000) // leave help
+    checkChannels(0,0)
+    press(0x8000)
+    checkChannels(128,0)
+    require(bs.read(0x2188) == 0)
+    press(0x4000)
+    require(bs.read(0x2188) == 128 && bs.read(0x218e) == 0)
+    press(0x8000)
+    checkChannels(0,0)
+    press(0x40)
+    checkChannels(128,0)
+    press(0x100) // second stream
+    press(0x10)  // next bit
+    press(0x8000)
+    press(0x4000)
+    require(bs.read(0x2188) == 128 && bs.read(0x218e) == 64)
+    press(0x2000) // reload all
+    checkChannels(128,64)
+    println("BeagleSatella register editor: both channels written and read back")
+
     for name <- Seq("ctrltest","ctrltest_auto","ctrltest_simple") do
       val m = load(name)
       m.ports(1).kind = DeviceKind.Multitap

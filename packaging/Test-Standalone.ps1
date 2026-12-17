@@ -1,5 +1,5 @@
 # Run from PowerShell 7 after build.ps1 -Package. Pass -Rom to test file opening too.
-param([string]$Rom,[switch]$Turbo)
+param([string]$Rom,[switch]$Turbo,[switch]$Satellaview)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $test = Join-Path $root ('target/standalone-test-' + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -41,6 +41,20 @@ try {
         $file = 'slot A.st + slot B.st'
         $options.ArgumentList = '"'+$test+'/slot A.st" "'+$test+'/slot B.st"'
         $env:JAVA_TOOL_OPTIONS = '-Dscsnes.prefs=sc-snes-tests/turbo -Dscsnes.saves=test-saves "-Dscsnes.firmware='+$test+'"'
+    } elseif ($Satellaview) {
+        # Synthetic BS-X base enters the memory pack at C0:0200. Only code
+        # in that pack writes the signature to battery-backed memory.
+        $base = [byte[]]::new(1MB)
+        [Text.Encoding]::ASCII.GetBytes('Satellaview BS-X     ').CopyTo($base,0x7fc0)
+        $base[0x7ffd] = 0x81
+        ([byte[]](0x5c,0,2,0xc0)).CopyTo($base,0x100)
+        $pack = [byte[]]::new(1MB)
+        ([byte[]](0xa9,0x4d,0x8f,0,0x50,0x10,0xa9,0x50,0x8f,1,0x50,0x10,0x80,0xfe)).CopyTo($pack,0x200)
+        [IO.File]::WriteAllBytes("$test/BS-X.bin",$base)
+        $file = 'memory pack.bs'
+        [IO.File]::WriteAllBytes("$test/$file",$pack)
+        $options.ArgumentList = '"'+$test+'/'+$file+'"'
+        $env:JAVA_TOOL_OPTIONS = '-Dscsnes.prefs=sc-snes-tests/bs "-Dscsnes.saves='+$test+'/saves" "-Dscsnes.firmware='+$test+'"'
     } elseif ($Rom) {
         $file = Split-Path -Leaf $Rom
         $options.ArgumentList = '"' + (Resolve-Path -LiteralPath $Rom).Path + '"'
@@ -53,7 +67,7 @@ try {
         Start-Sleep -Milliseconds 200
         $window = Get-Process -Name sc-snes -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -like "$temp\sc-snes-*\sc-snes.exe" -and
-                $_.MainWindowTitle -like $(if ($Rom -or $Turbo) { "$file*sc-snes" } else { 'sc-snes' }) } |
+                $_.MainWindowTitle -like $(if ($Rom -or $Turbo -or $Satellaview) { "$file*sc-snes" } else { 'sc-snes' }) } |
             Select-Object -First 1
         if ($window) { break }
     }
@@ -74,6 +88,12 @@ try {
     if (!$wrapper.WaitForExit(10000) -or $wrapper.ExitCode -ne 0) { throw 'Launcher did not exit cleanly' }
     if (Get-ChildItem -LiteralPath $temp -Filter 'sc-snes-*' -Force) { throw 'Unpacked runtime left behind' }
     if (@(Get-ChildItem -LiteralPath $empty -Force).Count -ne 1) { throw 'Companion files created' }
+    if ($Satellaview) {
+        $hash = (Get-FileHash -LiteralPath "$test/BS-X.bin").Hash.ToLowerInvariant()
+        $saved = [IO.File]::ReadAllBytes("$test/saves/$hash.srm")
+        if ($saved.Length -ne 32KB -or $saved[0] -ne 0x4d -or $saved[1] -ne 0x50) { throw 'BS-X pack did not write SRAM' }
+        Write-Output 'OK: BS-X BIOS executed memory pack and persisted SRAM'
+    }
     Write-Output 'OK: bundled Java and SDL, clean shutdown, standalone EXE only'
 } finally {
     foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key]) }

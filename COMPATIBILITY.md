@@ -22,9 +22,14 @@
 | SPC7110 / RTC-4513 | 3 モード各 4 本の人工入力を 4 KiB ずつ検査。データ ROM、符号付きステップ、行指定、DMA、乗除算、合成した CPU プログラムからの状態監視。時計の停止、丸め、12 時間表示、うるう日、保存と復元 | 実ゲーム、処理時間と同時実行の精度、時計の発振と割り込み、無効な BCD 日付 |
 | OBC1 / S-RTC | スプライト属性の詰め込み、作業領域切替、時刻の読み書き、うるう日と再起動後の復元 | 実ゲーム、無効な日時、時計の発振誤差や PC の時刻変更 |
 | スーファミターボ | 合成 BIOS から 65C816 が A を起動して B を読み、両方の SRAM に書き込む。単独・結合・ZIP・入れ替え・同一タイトルのセーブ分離と EXE への 2 本指定 | 実 BIOS と市販ミニカセットの組み合わせは未検証。BIOS 単体の起動は対象外 |
+| サテラビュー / BS-X | 合成 BIOS とパック間の実行切替、MCC の 4 ページと上下バンク、512 KiB PSRAM、32 KiB SRAM、Type 1 フラッシュの識別・書き込み・消去・保存、LoROM / HiROM / SA-1 のデータパック、時刻と 2 系統の受信、キューあふれ、DMA、単体 EXE からの SRAM 保存 | 市販 BIOS・実ゲームは未検証。MCC の IRQ、Type 2 専用コマンド、書き込み時間、シリアル通信、サウンドリンク音声は未再現。受信間隔は近似 |
 | Windows 配布版 | 日英切替、ポーズ、コントローラ画面。Java が PATH にない状態で単体 EXE を起動、公開 ROM の指定起動と終了、展開先の削除 | 実機の画面・スピーカー・USB の確認は手動 |
 
-DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。サテラビュー、スーパーゲームボーイなどは未対応。
+DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。スーパーゲームボーイなどは未対応。
+
+[サテラビューのテスト](src/test/scala/scsnes/SatellaviewSuite.scala) では、実 BIOS も放送データも使わず、合成した 65C816 プログラムと受信パケットを使う。メモリ配置は [ares の MCC](https://github.com/ares-emulator/ares/blob/master/ares/sfc/coprocessor/mcc/mcc.cpp) と [SA-1 の ROM バンク選択](https://github.com/ares-emulator/ares/blob/master/ares/sfc/coprocessor/sa1/rom.cpp)、フラッシュの操作とキューは [Fullsnes](https://problemkaputt.de/fullsnes.htm#snescartsatellaviewsatellitereceiverminiflashcard) を参考にした。ローカル放送ファイルの命名とチャンネル 0 の時刻形式は [Snes9x の BS-X 処理](https://github.com/snes9xgit/snes9x/blob/master/bsx.cpp) に合わせた。ファイルの先頭と末尾からステータスを生成し、毎秒約 600 フレーム（1 フレーム 22 バイト）で供給する。受信機の有無と B バスの読み書きはゲーム本体のマッパーから独立させている。
+
+[BeagleSatella](https://github.com/hendersa/BeagleSatellaviewTestRom/tree/d3de8564e4c46db83116f7c2926ca61e42b90a77) を通常のカートリッジとして起動し、受信機を接続する。START で表示を切り替え、B でビットを編集し、Y で書き込み、X と SELECT で読み直す。テスト側から受信レジスタへの書き込みは行わず、2 系統のチャンネル番号がそれぞれ 128 と 64 になることをレジスタと VRAM の両方で検査する。
 
 VRAM ポートの先読みと書き込みは、強制ブランク中と垂直帰線期間中に限って VRAM にアクセスする。[ares の PPU 処理](https://github.com/ares-emulator/ares/blob/master/ares/sfc/ppu/io.cpp) も参考に、表示期間中は先読み結果を 0 とし、書き込みが無効でもアドレスを進める。224 行と 239 行の境界、強制ブランク解除前の先読み、2 フィールドにまたがる DMA の書き込み範囲を検査する。切り替え直後の数クロックの動作は実機未検証。
 

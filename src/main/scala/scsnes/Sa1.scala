@@ -41,7 +41,8 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     val page = reg(32+slot)
     val base = if hi || page >= 128 then page & 7 else slot
     val offset = if hi then a & 0xfffff else ((a >> 1) & 0xf8000) | (a & 32767)
-    cart.linearRom((base << 20) | offset)
+    if base >= 4 && cart.pack.nonEmpty then cart.pack.get.read((base << 20) | offset)
+    else cart.linearRom((base << 20) | offset)
 
   private def bwRead(at: Int): Int = if bw.isEmpty then 255 else bw(at & (bw.length-1)) & 255
   private def bwWrite(at: Int,value: Int,local: Boolean): Unit =

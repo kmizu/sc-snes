@@ -15,6 +15,13 @@ final class Machine(val cart: Cartridge) extends Bus:
   val ppu = new Ppu(cart.pal)
   val apu = cart.ipl.fold(new Spc)(bytes => new Spc(bytes))
   val cpu = new Cpu(this)
+  private val bs = cart.bs.map(new Satellaview(cart,_)).orNull
+  private var receiver: BsReceiver = null
+  def connectReceiver(enabled: Boolean): Unit =
+    if enabled || bs != null then
+      if receiver == null then receiver = new BsReceiver(cart.channels)
+    else receiver = null
+  connectReceiver(false)
   val expansion: Expansion =
     if cart.armFirmware.nonEmpty then new St018(cart,cart.armFirmware.get)
     else if cart.necFirmware.nonEmpty then new NecDsp(cart,cart.necFirmware.get)
@@ -158,7 +165,11 @@ final class Machine(val cart: Cartridge) extends Bus:
     tick(addr)
     val bank = addr >>> 16
     val lo = addr & 65535
-    val special = if expansion != null && (bank & 0xfe) != 0x7e then expansion.readHost(addr,inDma) else -1
+    val special =
+      if (bank & 0xfe) == 0x7e then -1
+      else
+        val slot = if bs == null then -1 else bs.access(addr,busValue,-1)
+        if slot < 0 && expansion != null then expansion.readHost(addr,inDma) else slot
     busValue =
       if special >= 0 then special
       else if bank == 126 || bank == 127 then wram(addr & 131071) & 255
@@ -181,6 +192,7 @@ final class Machine(val cart: Cartridge) extends Bus:
     val v = value & 255
     busValue = v
     if bank == 126 || bank == 127 then wram(addr & 131071) = v.toByte
+    else if bs != null && bs.access(addr,busValue,v) >= 0 then ()
     else if expansion != null && ((bank & 64) != 0 || lo >= 0x4800 || (lo >= 0x2200 && lo < 0x4000)) then
       expansion.writeHost(addr,v)
     else if (bank & 64) == 0 && lo < 0x6000 then
@@ -199,6 +211,7 @@ final class Machine(val cart: Cartridge) extends Bus:
       val b = wram(waddr) & 255
       waddr = (waddr+1) & 131071
       b
+    case r if r >= 0x2188 && r <= 0x2199 && receiver != null => receiver.read(r)
     case 0x2800 if cart.rtc.isDefined => (busValue & 0xf0) | cart.rtc.get.read()
     case 0x4016 | 0x4017 =>
       syncJoy()
@@ -235,6 +248,7 @@ final class Machine(val cart: Cartridge) extends Bus:
     case 0x2181 => waddr = (waddr & 0x1ff00) | v
     case 0x2182 => waddr = (waddr & 0x100ff) | (v << 8)
     case 0x2183 => waddr = (waddr & 65535) | ((v & 1) << 16)
+    case r if r >= 0x2188 && r <= 0x2199 && receiver != null => receiver.write(r,v)
     case 0x2801 => cart.rtc.foreach(_.write(v))
     case 0x4016 =>
       syncJoy()
@@ -414,6 +428,7 @@ final class Machine(val cart: Cartridge) extends Bus:
       if dmaMask != 0 || dmaStarted then runDma(end)
       else stepCpu()
     if expansion != null && !clockPorts then expansion.run(end-sliceStart)
+    if receiver != null then receiver.run(end-sliceStart)
     audioTo(end)
 
   private def stepCpu(): Unit =

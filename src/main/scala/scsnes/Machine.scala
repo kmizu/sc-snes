@@ -16,13 +16,16 @@ final class Machine(val cart: Cartridge) extends Bus:
   val apu = new Spc
   val cpu = new Cpu(this)
   val expansion: Expansion =
-    if cart.obc1 then new Obc1(cart)
+    if cart.spc7110 then new Spc7110(cart)
+    else if cart.obc1 then new Obc1(cart)
     else if cart.sdd1 then new Sdd1(cart)
     else if cart.superFx then new SuperFx(cart)
     else if cart.sa1 then new Sa1(cart)
     else if cart.dsp2 then new Dsp2(cart)
     else if cart.dsp1 then new Dsp1(cart)
     else null
+  // SPC7110 status changes within one CPU instruction, between consecutive bus accesses.
+  private val clockPorts = cart.spc7110
   val lines = if cart.pal then 312 else 262
   val clock = if cart.pal then 21281370 else 21477272
   private var fieldClocks = 1364 * lines
@@ -63,11 +66,14 @@ final class Machine(val cart: Cartridge) extends Bus:
 
   private def tick(addr: Int): Unit =
     if !inDma then
+      val previous = waitClocks
       busCycles += 1
       if (addr & 0x408000) != 0 then
         if addr < 0x800000 || (io(0x20d) & 1) == 0 then waitClocks += 2
       else if (addr & 0x6000) != 0x2000 then
         waitClocks += (if (addr & 0x7e00) == 0x4000 then 6 else if (addr & 0x7e00) == 0x4200 then 0 else 2)
+
+      if clockPorts then expansion.run(6+waitClocks-previous)
 
   override def read(addr: Int): Int =
     tick(addr)
@@ -189,6 +195,7 @@ final class Machine(val cart: Cartridge) extends Bus:
     case _ => ()
 
   private def moveByte(c: Int, source: Int, offset: Int): Unit =
+    if clockPorts then expansion.run(8)
     val port = 0x2100 | ((io(c+1)+offset) & 255)
     // The DMA A bus cannot access B-bus registers or the DMA controls.
     // In particular, a bank-wide copy must not advance VRAM via $2139/3A.
@@ -280,13 +287,14 @@ final class Machine(val cart: Cartridge) extends Bus:
       if expansion != null then cpu.irq = irqFlag || expansion.irq
       busCycles = 0
       val cycles = cpu.step()
+      if clockPorts && cycles > busCycles then expansion.run((cycles-busCycles)*6)
       while aluCycles > 0 && busCycles < cycles do
         mathCycle()
         busCycles += 1
       val clocks = cycles*6 + waitClocks
       waitClocks = 0
       elapsed += clocks
-    if expansion != null then expansion.run(end-sliceStart)
+    if expansion != null && !clockPorts then expansion.run(end-sliceStart)
     // Run the APU at 1.024 MHz, independently of PAL/NTSC video timing.
     audioClock += (end-sliceStart).toLong * 1024000
     val quota = (audioClock / clock).toInt

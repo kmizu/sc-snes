@@ -175,7 +175,7 @@ class Player extends Application:
     paint()
 
   private def save(): Unit = current.foreach { m =>
-    if m.cart.battery && (!Arrays.equals(m.cart.ram,snapshot) || m.cart.rtc.exists(_.dirty)) then
+    if m.cart.battery && (!Arrays.equals(m.cart.ram,snapshot) || m.cart.clockDirty) then
       m.cart.save(saves)
       snapshot = m.cart.ram.clone()
   }

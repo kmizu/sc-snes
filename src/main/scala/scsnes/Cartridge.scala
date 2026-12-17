@@ -18,6 +18,8 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
   val pal = (region >= 2 && region <= 12) || region == 17
   val chip = rom(h + 22) & 255
   val fast = (rom(h + 21) & 16) != 0
+  val spc7110 = mapping == Mapping.HiROM && (rom(h+21) & 15) == 10 && (chip == 0xf5 || chip == 0xf9)
+  val epson = Option.when(spc7110 && chip == 0xf9)(new EpsonRtc())
   val rtc = Option.when(chip == 0x55)(new Srtc())
   val obc1 = chip == 0x25
   val sdd1 = chip == 0x43 || chip == 0x45
@@ -27,9 +29,11 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
   val dsp2 = chip == 5 && (rom(h+21) & 255) == 0x20
   val dsp1 = (chip == 3 && (rom(h+21) & 255) != 0x30) ||
     (chip == 5 && (rom(h+21) & 255) != 0x20 && rom(h+26) != 0xb2.toByte)
-  val supported = chip <= 2 || rtc.nonEmpty || obc1 || sdd1 || superFx || sa1 || dsp1 || dsp2
+  val supported = chip <= 2 || spc7110 || rtc.nonEmpty || obc1 || sdd1 || superFx || sa1 || dsp1 || dsp2
   val hardware =
-    if rtc.nonEmpty then "S-RTC"
+    if epson.nonEmpty then "SPC7110 + RTC-4513"
+    else if spc7110 then "SPC7110"
+    else if rtc.nonEmpty then "S-RTC"
     else if obc1 then "OBC1"
     else if sdd1 then "S-DD1"
     else if superFx then "Super FX"
@@ -37,9 +41,10 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
     else if dsp1 then "DSP-1"
     else if dsp2 then "DSP-2"
     else mapping.toString
-  val battery = rtc.nonEmpty || obc1 || chip == 2 || chip == 5 || chip == 0x15 || chip == 0x1a || chip == 0x35 || chip == 0x45
+  def clockDirty: Boolean = rtc.exists(_.dirty) || epson.exists(_.dirty)
+  val battery = spc7110 || rtc.nonEmpty || obc1 || chip == 2 || chip == 5 || chip == 0x15 || chip == 0x1a || chip == 0x35 || chip == 0x45
   private val exponent =
-    if obc1 then 3
+    if obc1 || spc7110 then 3
     else if superFx then
       val size = rom(h-3) & 255
       if rom(h+26) == 0x33 && size >= 5 && size <= 7 then size else 5
@@ -72,7 +77,7 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
 
   def ramIndex(bank: Int, low: Int): Int =
     val b = bank & 127
-    if ram.isEmpty || obc1 || sdd1 then -1
+    if ram.isEmpty || spc7110 || obc1 || sdd1 then -1
     else if mapping == Mapping.LoROM && b >= 0x70 && low < 0x8000 then
       ((b << 15) | low) & (ram.length - 1)
     else if mapping != Mapping.LoROM && b >= 32 && b < 64 && low >= 0x6000 && low < 0x8000 then
@@ -85,6 +90,12 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
       require(Files.size(file) == ram.length, "SRAM size")
       Files.readAllBytes(file).copyToArray(ram)
 
+    epson.foreach { r =>
+      val timeFile = dir.resolve(id + ".rtc")
+      if Files.exists(timeFile) then
+        require(Files.size(timeFile) == 16,"RTC-4513 size")
+        r.restore(Files.readAllBytes(timeFile))
+    }
     rtc.foreach { r =>
       val timeFile = dir.resolve(id + ".rtc")
       if Files.exists(timeFile) then
@@ -101,6 +112,10 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping):
         Files.move(tmp, dir.resolve(id + extension), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
       finally Files.deleteIfExists(tmp)
     if battery && ram.nonEmpty then persist(".srm",ram)
+    epson.filter(_.dirty).foreach { r =>
+      persist(".rtc",r.snapshot())
+      r.dirty = false
+    }
     rtc.filter(_.dirty).foreach { r =>
       persist(".rtc",java.nio.ByteBuffer.allocate(8).putLong(r.savedOffset).array())
       r.dirty = false

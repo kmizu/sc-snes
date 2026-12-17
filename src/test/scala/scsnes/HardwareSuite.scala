@@ -793,6 +793,35 @@ class HardwareSuite extends munit.FunSuite:
         assertEquals(result,8189+bank)
   }
 
+  test("DSP-1 attitude updates preserve axis order, saturation and signed wrap") {
+    val dsp = board(0x20,3).expansion
+    val port = 0x208000
+    def rotate(op: Int,values: Seq[Int]) =
+      dsp.writeHost(port,op)
+      for v <- values do
+        dsp.writeHost(port,v & 255)
+        dsp.writeHost(port,(v >>> 8) & 255)
+      List.fill(3)((dsp.readHost(port,false) | (dsp.readHost(port,false) << 8)).toShort.toInt)
+    for op <- Seq(0x14,0x34) do
+      def pitch(x: Int) = rotate(op,List(300,x,7200,120,-63,10))
+      assertEquals(pitch(0),List(432,27,7210))
+      assertEquals(pitch(16383),List(-32469,16410,-25557))
+      assertEquals(pitch(16384),List(-32469,16411,-25557))
+      assertEquals(pitch(16385),List(-32467,16412,-25559))
+      assertEquals(pitch(-16384),List(-32469,-16357,-25559))
+      assertEquals(pitch(-32768),List(167,-32741,7210))
+      // Snes9x Op14 reference sweep, signed inputs in Z, X, Y, U, F, L order.
+      var hash = 1
+      var seed = 41
+      for _ <- 0 until 8192 do
+        val args = Vector.fill(6) {
+          seed = seed*1664525+1013904223
+          seed >> 16
+        }
+        for angle <- rotate(op,args) do hash = hash*31+(angle & 65535)
+      assertEquals(hash,-379635095)
+  }
+
   test("DSP-1 projection keeps signed depth and shared coordinate precision") {
     val d = board(0x20,3).expansion
     val port = 0x208000

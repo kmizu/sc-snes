@@ -13,9 +13,6 @@ final class Dsp1(cart: Cartridge) extends Expansion:
   private var plane, targetSecant, rasterSecant = (0,0)
   private val limits = Array(14516,14519,14522,14526,14528,14532,14535,14538,
     14542,14544,14548,14551,14554,14557,14560,14564)
-  private val unit = math.Pi/32768.0
-  private def radians(i: Int) = in(i)*unit
-  private def round(d: Double) = math.round(d).toInt
   private def q(a: Int,b: Int): Int = (a*b) >> 15
   // Quantize the coarse phase once. The low byte is a tangent displacement
   // in Q15, using the rational approximation 355/113 for pi.
@@ -240,9 +237,28 @@ final class Dsp1(cart: Cartridge) extends Expansion:
   private def leading(n: Int) = Integer.numberOfLeadingZeros(if n < 0 then ~n else n)
   // Normalize a signed double word into a Q15 mantissa plus a shift count.
   private def normalize(n: Int): (Int,Int) =
-    val shift = leading(n)-2
-    val mantissa = if shift == 4 then (n >> 15)*16 else (n << shift) >> 15
+    val product = (n << 1) >> 1
+    val shift = leading(product)-2
+    val mantissa = if shift == 4 then (product >> 15)*16 else (product << shift) >> 15
     (mantissa,shift)
+
+  private def updateAngles(): Unit =
+    val pitch = in(1)
+    val sin = sine(in(2))
+    val cos = cosine(in(2))
+    val (secant,power) = inverse(cosine(pitch),0)
+    val (tilt,shift) = mantissa(sine(pitch))
+    // Z and Y use different signed combinations of the same two products.
+    // Keep their full precision until each accumulator has been normalized.
+    val u = in(3)*cos
+    val f = in(4)*sin
+    val (yaw,yawShift) = normalize(u-f)
+    val (roll,rollShift) = normalize(u+f)
+    val tangent = signed(q(secant,tilt))
+    val dz = expand(signed(q(yaw,secant)),power-yawShift)
+    val dx = q(in(3),sin)+q(in(4),cos)
+    val dy = expand(signed(-q(roll,tangent)),power+shift-rollShift)
+    reply(in(0)+dz,pitch+dx,in(2)+dy+in(5),count=3)
 
   private def project(): Unit =
     val offsets = Array.tabulate(3)(i => normalize(in(i)-origin(i)))
@@ -292,9 +308,7 @@ final class Dsp1(cart: Cartridge) extends Expansion:
         val (z2,x2) = turn(in(5),x1,y)
         val (y3,z3) = turn(y1,z2,z)
         reply(x2,y3,z3,count=3)
-      case 20 =>
-        val u = in(3)*math.cos(radians(2))-in(4)*math.sin(radians(2))
-        reply(x+round(u/math.cos(radians(1))),y+round(in(3)*math.sin(radians(2))+in(4)*math.cos(radians(2))),z+in(5)-round(u*math.tan(radians(1))),count=3)
+      case 20 => updateAngles()
       case 1 | 17 | 33 => attitude()
       case 3 | 19 | 35 | 11 | 27 | 43 | 13 | 29 | 45 =>
         val m = matrices(command >> 4)

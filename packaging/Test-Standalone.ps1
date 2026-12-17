@@ -88,11 +88,13 @@ try {
         # The header and reset code stay in bank 0. Only a decoded image
         # lets LDA $82:8000 find the signature and STA $70:0000 save it.
         $linear = [byte[]]::new(1MB)
-        ([byte[]](0xaf,0,0x80,0x82,0x8f,0,0,0x70,0x80,0xfe)).CopyTo($linear,0)
+        # Increment a boot count in SRAM, then loop without further writes.
+        ([byte[]](0xaf,0,0x80,0x82,0x8f,0,0,0x70,0xaf,1,0,0x70,0x1a,0x8f,1,0,0x70,0x80,0xfe)).CopyTo($linear,0)
         ([byte[]](0x20,2,10,3,1)).CopyTo($linear,0x7fd5)
         $linear[0x7ffd] = 0x80
         $linear[0x10000] = 0x6d
         $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($linear)).ToLowerInvariant()
+        [IO.File]::WriteAllBytes("$test/linear.sfc",$linear)
         $linear[0x10000] = 0
         $linear[0x40000] = 0x6d
         $file = 'type 2.smc'
@@ -104,60 +106,89 @@ try {
         $options.ArgumentList = '"' + (Resolve-Path -LiteralPath $Rom).Path + '"'
         $env:JAVA_TOOL_OPTIONS = '-Dscsnes.prefs=sc-snes-tests/single -Dscsnes.saves=test-saves'
     }
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    $wrapper = Start-Process @options
-    $window = $null
-    while (!$wrapper.HasExited -and $watch.Elapsed.TotalSeconds -lt 60) {
-        Start-Sleep -Milliseconds 200
-        $window = Get-Process -Name sc-snes -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -like "$temp\sc-snes-*\sc-snes.exe" -and
-                $_.MainWindowTitle -like $(if ($Rom -or $Turbo -or $Satellaview -or $SuperGameBoy -or $Type2) { "$file*sc-snes" } else { 'sc-snes' }) } |
-            Select-Object -First 1
-        if ($window) { break }
-    }
-    if (!$window) {
-        $children = Get-Process -Name sc-snes -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -like "$temp\sc-snes-*\sc-snes.exe" } |
-            ForEach-Object { "pid=$($_.Id) title=[$($_.MainWindowTitle)] responding=$($_.Responding)" }
-        $state = if ($wrapper.HasExited) { "exit code $($wrapper.ExitCode)" } else { 'still running' }
-        throw "No matching window for [$file] after $($watch.ElapsedMilliseconds) ms. Launcher $state. Child processes [$children]"
-    }
-    Write-Output "$($window.MainWindowTitle) opened in $($watch.ElapsedMilliseconds) ms"
-    Start-Sleep -Milliseconds 1100
-    if ($SuperGameBoy -or $Type2) {
-        # Wait for autosave even on cold CI runners, then check it after close.
-        if ($SuperGameBoy) { $hash = (Get-FileHash -LiteralPath "$test/$file").Hash.ToLowerInvariant() }
-        $save = "$test/saves/$hash.srm"
-        $deadline = $watch.Elapsed.TotalSeconds + 20
-        while (!(Test-Path -LiteralPath $save) -and !$wrapper.HasExited -and $watch.Elapsed.TotalSeconds -lt $deadline) {
-            Start-Sleep -Milliseconds 200
+    $runs = if ($Type2) { 2 } else { 1 }
+    for ($boot = 1; $boot -le $runs; $boot++) {
+        if ($boot -eq 2) {
+            $file = 'linear.sfc'
+            $options.ArgumentList = '"'+$test+'/'+$file+'"'
         }
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $wrapper = Start-Process @options
+        $window = $null
+        while (!$wrapper.HasExited -and $watch.Elapsed.TotalSeconds -lt 60) {
+            Start-Sleep -Milliseconds 200
+            $window = Get-Process -Name sc-snes -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -like "$temp\sc-snes-*\sc-snes.exe" -and
+                    $_.MainWindowTitle -like $(if ($Rom -or $Turbo -or $Satellaview -or $SuperGameBoy -or $Type2) { "$file*sc-snes" } else { 'sc-snes' }) } |
+                Select-Object -First 1
+            if ($window) { break }
+        }
+        if (!$window) {
+            $children = Get-Process -Name sc-snes -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -like "$temp\sc-snes-*\sc-snes.exe" } |
+                ForEach-Object { "pid=$($_.Id) title=[$($_.MainWindowTitle)] responding=$($_.Responding)" }
+            $state = if ($wrapper.HasExited) { "exit code $($wrapper.ExitCode)" } else { 'still running' }
+            throw "No matching window for [$file] after $($watch.ElapsedMilliseconds) ms. Launcher $state. Child processes [$children]"
+        }
+        Write-Output "$($window.MainWindowTitle) opened in $($watch.ElapsedMilliseconds) ms"
+        Start-Sleep -Milliseconds 1100
+        if ($SuperGameBoy -or $Type2) {
+            # Wait for autosave even on cold CI runners, then check it after close.
+            if ($SuperGameBoy) { $hash = (Get-FileHash -LiteralPath "$test/$file").Hash.ToLowerInvariant() }
+            $save = "$test/saves/$hash.srm"
+            $deadline = $watch.Elapsed.TotalSeconds + 20
+            while (!$wrapper.HasExited -and $watch.Elapsed.TotalSeconds -lt $deadline) {
+                if (Test-Path -LiteralPath $save) {
+                    if (!$Type2 -or [IO.File]::ReadAllBytes($save)[1] -eq $boot) { break }
+                }
+                Start-Sleep -Milliseconds 200
+            }
+        }
+        $mods = $window.Modules | Where-Object { $_.ModuleName -in @('SDL2.dll','jvm.dll') }
+        if ($mods.Count -ne 2 -or ($mods | Where-Object { $_.FileName -notlike "$temp\*" })) {
+            throw 'Bundled Java / SDL not loaded'
+        }
+        # Hold a handle before WM_CLOSE so the child exit code remains available
+        # even if the launcher reaps it immediately. Keep one shared 10 s deadline.
+        $null = $window.Handle
+        $closing = [Diagnostics.Stopwatch]::StartNew()
+        if (!$window.Responding -or !$window.CloseMainWindow()) { throw "Player did not accept close for [$file]" }
+        if (!$window.WaitForExit(10000)) {
+            $window.Refresh()
+            throw "Player timeout for [$file], pid=$($window.Id), title=[$($window.MainWindowTitle)], responding=$($window.Responding), launcher exited=$($wrapper.HasExited)"
+        }
+        $playerMs = $closing.ElapsedMilliseconds
+        if ($window.ExitCode -ne 0) {
+            throw "Player failed for [$file] after $playerMs ms, exit=$($window.ExitCode), runtime=$temp"
+        }
+        $remaining = [Math]::Max(0L,10000L-$playerMs)
+        if (!$wrapper.WaitForExit([int]$remaining)) {
+            $wrapper.Refresh()
+            throw "Launcher timeout for [$file], title=[$($wrapper.MainWindowTitle)], player exited successfully in $playerMs ms, runtime=$temp"
+        }
+        if ($wrapper.ExitCode -ne 0) { throw "Launcher failed for [$file], exit=$($wrapper.ExitCode)" }
+        Write-Output "Shutdown for [$file] took $($closing.ElapsedMilliseconds) ms including $playerMs ms for the player"
+        if (Get-ChildItem -LiteralPath $temp -Filter 'sc-snes-*' -Force) { throw 'Unpacked runtime left behind' }
+        if (@(Get-ChildItem -LiteralPath $empty -Force).Count -ne 1) { throw 'Companion files created' }
+        if ($Satellaview) {
+            $hash = (Get-FileHash -LiteralPath "$test/BS-X.bin").Hash.ToLowerInvariant()
+            $saved = [IO.File]::ReadAllBytes("$test/saves/$hash.srm")
+            if ($saved.Length -ne 32KB -or $saved[0] -ne 0x4d -or $saved[1] -ne 0x50) { throw 'BS-X pack did not write SRAM' }
+            Write-Output 'OK: BS-X BIOS executed memory pack and persisted SRAM'
+        }
+        if ($Type2) {
+            $saved = [IO.File]::ReadAllBytes($save)
+            if ($saved.Length -ne 8KB -or $saved[0] -ne 0x6d) { throw 'Type 2 bank or save identity incorrect' }
+            if ($saved[1] -ne $boot) { throw "SRAM boot count $($saved[1]), expected $boot" }
+            Write-Output "OK: Type 2 bank read and normalized SRAM identity, boot $boot"
+        }
+        if ($SuperGameBoy) {
+            $saved = [IO.File]::ReadAllBytes($save)
+            if ($saved.Length -ne 8KB -or ($saved[0..3] -join ',') -ne '15,14,13,12') { throw 'SGB controller IDs missing from SRAM' }
+            Write-Output 'OK: Super Game Boy host started SM83 and persisted four JOYP IDs in MBC1 RAM'
+        }
+        Write-Output 'OK: bundled Java and SDL, clean shutdown, standalone EXE only'
     }
-    $mods = $window.Modules | Where-Object { $_.ModuleName -in @('SDL2.dll','jvm.dll') }
-    if ($mods.Count -ne 2 -or ($mods | Where-Object { $_.FileName -notlike "$temp\*" })) {
-        throw 'Bundled Java / SDL not loaded'
-    }
-    if (!$window.Responding -or !$window.CloseMainWindow()) { throw 'Window did not respond' }
-    if (!$wrapper.WaitForExit(10000) -or $wrapper.ExitCode -ne 0) { throw 'Launcher did not exit cleanly' }
-    if (Get-ChildItem -LiteralPath $temp -Filter 'sc-snes-*' -Force) { throw 'Unpacked runtime left behind' }
-    if (@(Get-ChildItem -LiteralPath $empty -Force).Count -ne 1) { throw 'Companion files created' }
-    if ($Satellaview) {
-        $hash = (Get-FileHash -LiteralPath "$test/BS-X.bin").Hash.ToLowerInvariant()
-        $saved = [IO.File]::ReadAllBytes("$test/saves/$hash.srm")
-        if ($saved.Length -ne 32KB -or $saved[0] -ne 0x4d -or $saved[1] -ne 0x50) { throw 'BS-X pack did not write SRAM' }
-        Write-Output 'OK: BS-X BIOS executed memory pack and persisted SRAM'
-    }
-    if ($Type2) {
-        $saved = [IO.File]::ReadAllBytes($save)
-        if ($saved.Length -ne 8KB -or $saved[0] -ne 0x6d) { throw 'Type 2 bank or save identity incorrect' }
-        Write-Output 'OK: Type 2 bank read and normalized SRAM identity'
-    }
-    if ($SuperGameBoy) {
-        $saved = [IO.File]::ReadAllBytes($save)
-        if ($saved.Length -ne 8KB -or ($saved[0..3] -join ',') -ne '15,14,13,12') { throw 'SGB controller IDs missing from SRAM' }
-        Write-Output 'OK: Super Game Boy host started SM83 and persisted four JOYP IDs in MBC1 RAM'
-    }
-    Write-Output 'OK: bundled Java and SDL, clean shutdown, standalone EXE only'
 } finally {
     foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key]) }
     if ($wrapper -and !$wrapper.HasExited) {

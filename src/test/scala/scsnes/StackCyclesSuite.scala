@@ -33,6 +33,26 @@ class StackCyclesSuite extends munit.FunSuite:
       check(0x60,"R--RR-")
       check(0x6b,"R--RRR")
       check(0x62,"RRR-WW")
+      check(0x20,"RRR-WW")
+      check(0x22,"RRRW-RWW")
+      check(0xfc,"RRWWR-RR")
+      check(0x7c,"RRR-RR")
+
+  test("JSL and indexed JSR fetch the last operand after overlapping stack writes"):
+    for op <- Seq(0x22,0xfc) do
+      val t = new Trace
+      val c = new Cpu(t)
+      c.pc = 0x1f0
+      c.s = if op == 0x22 then 0x1f3 else 0x1f2
+      t.ram(0x1f0) = op
+      t.ram(0x1f1) = 0x34
+      t.ram(0x1f2) = 0x12
+      t.ram(0x1f3) = 0x81
+      t.ram(0x134) = 0x56
+      t.ram(0x135) = 0x78
+      c.step()
+      assertEquals(c.pb | c.pc,if op == 0x22 then 0x1234 else 0x7856)
+      assertEquals(c.s,0x1f0)
 
   test("NMI and RTI preserve PC, native bank and decimal flag with correct bus order"):
     for narrow <- Seq(true,false) do

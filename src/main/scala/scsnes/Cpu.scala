@@ -353,15 +353,19 @@ final class Cpu(bus: Bus):
         else if (op & 2) != 0 then x = nz(v,i) else y = nz(v,i)
       case 0x20 =>
         val dest = abs()
+        bus.idle()
         pushW(pc-1)
         pc = dest
       case 0x22 =>
-        val dest = longAddr()
+        val dest = abs()
+        // The bank byte can alias the first stack write.
         wr(s,pb >> 16)
         s = (s-1) & 65535
+        bus.idle()
+        val bank = next()
         push16(pc-1)
-        pb = dest & 0xff0000
-        pc = dest & 65535
+        pb = bank << 16
+        pc = dest
       case 0x40 =>
         status(pop())
         pc = popW()
@@ -383,9 +387,11 @@ final class Cpu(bus: Bus):
         pb = addr & 0xff0000
       case 0x6c => pc = bankWord(abs())
       case 0x7c | 0xfc =>
-        val at = (abs() + x) & 65535
-        if op == 0xfc then push16(pc-1)
-        pc = bankWord(pb | at)
+        val low = next()
+        if op == 0xfc then push16(pc)
+        val base = low | (next() << 8)
+        bus.idle()
+        pc = bankWord(pb | ((base+x) & 65535))
       case 0xdc =>
         val at = abs()
         pc = bankWord(at)

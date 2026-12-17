@@ -9,6 +9,8 @@ videos/
 *.sfc
 *.smc
 *.fig
+*.swc
+*.[1-9]
 *.st
 *.bs
 *.bsflash

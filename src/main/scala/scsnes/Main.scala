@@ -211,7 +211,7 @@ class Player extends Application:
       if pack then tr("BS-X本体または対応ゲームを開く","Open BS-X base or compatible game")
       else if pair then tr("スーファミターボ  ·  スロットA","Sufami Turbo  ·  Slot A")
       else tr("ROMを開く","Open ROM"))
-    fc.getExtensionFilters.add(new FileChooser.ExtensionFilter("SNES ROM","*.sfc","*.smc","*.fig","*.st","*.bs","*.gb","*.sgb","*.zip","BS-X.bin"))
+    fc.getExtensionFilters.add(new FileChooser.ExtensionFilter("SNES ROM","*.sfc","*.smc","*.fig","*.swc","*.1","*.st","*.bs","*.gb","*.sgb","*.zip","BS-X.bin"))
     val dir = Path.of(pref.get("dir",sys.props("user.home")))
     if Files.isDirectory(dir) then fc.setInitialDirectory(dir.toFile)
     Option(fc.showOpenDialog(stage)).foreach { f =>
@@ -256,6 +256,9 @@ class Player extends Application:
       pref.put("dir",path.get.getParent.toString)
       startGame()
     catch
+      case e: RomFiles.MissingPart =>
+        alert(Alert.AlertType.WARNING,tr("分割ROMが揃っていないよ","Missing ROM part"),
+          tr("同じフォルダに次のファイルが必要やで。","Place this part in the same folder as the first part.") + s"\n\n${e.name}")
       case e: BsMedia.MissingBios =>
         alert(Alert.AlertType.WARNING,tr("BS-XのBIOSが必要","BS-X BIOS required"),
           tr("手元の1 MiBのBS-X BIOSを次の場所に置いて、もう一度開いてな。","Place your 1 MiB BS-X BIOS here and reopen the pack.") + s"\n\n${e.path}")

@@ -14,8 +14,19 @@ object RasterChecks:
 
   private def scene(name: String,frames: Int = 75): Array[Int] =
     seen += name
-    val m = new Machine(Cartridge.load(dir.resolve(name+".sfc")))
-    for i <- 1 to frames do m.frame(i == frames)
+    val path = dir.resolve(name+".sfc")
+    val m = new Machine(Cartridge.load(path))
+    val full = new Machine(Cartridge.load(path))
+    for i <- 1 to frames do
+      m.frame(i == frames)
+      full.frame(true)
+      require(m.cpu.pc == full.cpu.pc && m.cpu.pb == full.cpu.pb &&
+        java.util.Arrays.equals(m.wram,full.wram) &&
+        java.util.Arrays.equals(m.ppu.r,full.ppu.r) &&
+        java.util.Arrays.equals(m.ppu.palette,full.ppu.palette) &&
+        java.util.Arrays.equals(m.ppu.oam,full.ppu.oam) &&
+        java.util.Arrays.equals(m.ppu.vram,full.ppu.vram),s"$name state diverged after frame $i")
+    require(java.util.Arrays.equals(m.ppu.pixels,full.ppu.pixels),s"$name frame skip")
     val p = m.ppu
     require(!m.cpu.stopped && p.width == 256 && p.rows == 224,name)
     Array.tabulate(size)(i => p.pixels((i/256)*512+(i%256)) & white)
@@ -126,4 +137,4 @@ object RasterChecks:
     remapping()
     snapshots()
     require(seen.size == 47,s"checked ${seen.size} ROMs")
-    println("Raster 47 ROMs passed: INIDISP, HDMA, OBJ, VMAIN, Mode 7, windows and scrolling")
+    println("Raster 47 ROMs passed: INIDISP, HDMA, OBJ, VMAIN, Mode 7, windows, scrolling and frame skip")

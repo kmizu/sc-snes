@@ -3,7 +3,6 @@ package scsnes
 import java.nio.file.{Files, Path, StandardCopyOption}
 import java.nio.charset.Charset
 import java.security.MessageDigest
-import java.util.zip.ZipInputStream
 import java.util.Locale
 
 enum Mapping(val header: Int):
@@ -184,8 +183,8 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
 object Cartridge:
   private[scsnes] def digest(data: Array[Byte]): String =
     java.util.HexFormat.of.formatHex(MessageDigest.getInstance("SHA-256").digest(data))
-  private val limit = 8 * 1024 * 1024 + 512
-  private def supported(s: String) = s.endsWith(".smc") || s.endsWith(".sfc") || s.endsWith(".fig") || s.endsWith(".st") || s.endsWith(".bs") || s.endsWith(".gb") || s.endsWith(".sgb")
+  import RomFiles.read
+  private val limit = RomFiles.limit + 512
   def load(file: Path): Cartridge = load(file,NecFirmware.home)
   def load(file: Path,firmwareDir: Path): Cartridge =
     val (bytes,name) = read(file)
@@ -202,23 +201,7 @@ object Cartridge:
     else
       val cart = parse(base,Some(firmwareDir))
       val slot = cart.bs.filter(_.pack.isEmpty).getOrElse(throw new IllegalArgumentException("No BS Memory slot"))
-      new Cartridge(base,cart.mapping,Some(firmwareDir),bs=Some(slot.copy(pack=Some(new BsMemory(other)))))
-  private def read(file: Path): (Array[Byte],String) =
-    val name = file.getFileName.toString.toLowerCase(Locale.ROOT)
-    val input = Files.newInputStream(file)
-    try
-      if name.endsWith(".zip") then
-        val zip = new ZipInputStream(input)
-        try
-          var entry = zip.getNextEntry
-          while entry != null && (entry.isDirectory || !supported(entry.getName.toLowerCase(Locale.ROOT))) do
-            entry = zip.getNextEntry
-          require(entry != null, "ZIP")
-          (zip.readNBytes(limit + 1),entry.getName.toLowerCase(Locale.ROOT))
-        finally zip.close()
-      else (input.readNBytes(limit + 1),name)
-    finally input.close()
-
+      new Cartridge(cart.rom,cart.mapping,Some(firmwareDir),bs=Some(slot.copy(pack=Some(new BsMemory(other)))))
   def parse(bytes: Array[Byte]): Cartridge = parse(bytes,None)
   private def normalize(bytes: Array[Byte]): Array[Byte] =
     require(bytes.length <= limit, "ROM > 8 MiB")
@@ -243,9 +226,14 @@ object Cartridge:
     if SufamiTurbo.matches(data) then
       val t = SufamiTurbo.load(data,None,firmwareDir.getOrElse(NecFirmware.home))
       return new Cartridge(t.bios,Mapping.LoROM,None,Some(t))
-    def u(i: Int) = data(i) & 255
-    def word(i: Int) = u(i) | (u(i+1) << 8)
-    def score(m: Mapping): Int =
+    // A Type 1 copier stores odd 32 KiB pages first and even pages
+    // second. Score the two layouts in place before moving any bytes.
+    val half = data.length/2
+    def offset(addr: Int) =
+      (if (addr & 0x8000) == 0 then half else 0) + ((addr >> 16) << 15) + (addr & 0x7fff)
+    def score(m: Mapping,interleaved: Boolean): Int =
+      def u(i: Int) = data(if interleaved then offset(i) else i) & 255
+      def word(i: Int) = u(i) | (u(i+1) << 8)
       val h = m.header
       val mode = u(h + 21) & 15
       val reset = word(h + 60)
@@ -253,12 +241,26 @@ object Cartridge:
       val first = u((h & ~0x7fff) + (reset & 0x7fff))
       var s = if first == 0xff || first == 0 then -4 else 1
       if word(h+28) + word(h+30) == 65535 && word(h+30) != 0 then s += 5
-      if (m == Mapping.LoROM) == ((mode & 1) == 0 || mode == 3) then s += 3
+      val matching = m match
+        case Mapping.LoROM => (mode & 1) == 0 && mode != 10 || mode == 3
+        case Mapping.HiROM => mode == 1 || mode == 10 || mode == 5
+        case Mapping.ExHiROM => mode == 5
+      if matching then s += 3
+      if interleaved && (!matching || (u(h+21) & 0xe0) != 0x20) then return -100
       if m == Mapping.ExHiROM && mode == 5 then s += 5
       if u(h+23) >= 5 && u(h+23) <= 13 then s += 2
       if Set(0x78,0x18,0x4c,0x5c,0xc2,0x9c,0xa9,0xd8)(first) then s += 4
       s
-    val selected = Mapping.values.filter(_.header + 64 <= data.length).maxBy(score)
-    require(score(selected) > 0, "ROM header / RESET")
-    val slot = Option.when(BsMedia.slot(data,selected.header))(BsMedia(false,None,None))
-    new Cartridge(data,selected,firmwareDir,bs=slot)
+    val options = Mapping.values.filter(_.header + 64 <= data.length)
+    val raw = options.maxBy(score(_,false))
+    val rawScore = score(raw,false)
+    val alternate = Option.when(data.length%65536 == 0)(options.maxBy(score(_,true)))
+      .filter(m => score(m,true) >= 10 && score(m,true) > rawScore)
+    val selected = alternate.getOrElse(raw)
+    require(alternate.isDefined || rawScore > 0,"ROM header / RESET")
+    val rom = if alternate.isEmpty then data else
+      val ordered = new Array[Byte](data.length)
+      for page <- data.indices by 32768 do System.arraycopy(data,offset(page),ordered,page,32768)
+      ordered
+    val slot = Option.when(BsMedia.slot(rom,selected.header))(BsMedia(false,None,None))
+    new Cartridge(rom,selected,firmwareDir,bs=slot)

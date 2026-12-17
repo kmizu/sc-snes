@@ -11,7 +11,7 @@
 | SPC700 / IPL | gilyon の命令試験、PeterLemon の 81 命令コード、タイマー、命令内のメモリアクセス、通常転送と高速転送の比較、任意の外部 IPL、TEST レジスタによる RAM 制御と分周、I/O からの命令実行 | 標準搭載の互換 IPL は実機とバイト列が異なる。大きなウェイト設定での実機の不安定さ、命令内のチップ間同期に制約 |
 | S-DSP | 32 クロックの処理順、BRR の先読み、ガウス補間、発音開始、音量、左右の FIR、エコーの長さと位置、ノイズ、公開ゲームの PCM 出力 | すべてのレジスタの更新タイミングを実機と比較できてはいない |
 | 入力 | 4 系統の自動読み取り途中の値とビジー信号、SDL 仮想パッドの再割り当てと着脱、マルチタップ、マウス、スコープ、Justifier | 物理パッドの試験は手動。転送中のストローブ競合は実機未検証。ポインターは 1 個。マウス加速と光線銃の検出は近似。キーボード型の特殊機器などは未対応 |
-| 通常カートリッジ | LoROM / HiROM の起動と SRAM、ExHiROM のヘッダと SRAM、ZIP、コピーヘッダ | 分割・インターリーブ ROM、特殊基板のミラー配置、ExHiROM の実ゲーム |
+| 通常カートリッジ | LoROM / HiROM の起動と SRAM、ExHiROM の合成 ROM、ZIP、分割 ROM（.1〜.9）、各部のコピーヘッダ、Type 1 インターリーブ | Type 2・GD24 などの別形式、ヘッダが曖昧な ROM、特殊基板のミラー配置、ExHiROM の実ゲーム |
 | Super FX | GSU テスト 40 本と OpenSNES のデモ 2 本、分岐遅延と IRQ | 待ち時間と競合、実ゲーム |
 | SA-1 | リセット、共有メモリ、DMA、演算、割り込み、ベンチマークとデモの進行 | 競合、転送時間、ベンチマーク数値の実機一致、実ゲーム |
 | DSP-1 / DSP-2 | DSP-1 の演算・ラスタ転送とデモ、DSP-2 のタイル変換・透過合成・反転・乗算・縮小 | コマンド単位で近似。固定小数点精度や未実装コマンド、実ゲーム |
@@ -44,6 +44,8 @@ GB 側の起動 ROM がないときは、ヘッダの送信を模擬してから
 
 [BeagleSatella](https://github.com/hendersa/BeagleSatellaviewTestRom/tree/d3de8564e4c46db83116f7c2926ca61e42b90a77) を通常のカートリッジとして起動し、受信機を接続する。START で表示を切り替え、B でビットを編集し、Y で書き込み、X と SELECT で読み直す。テスト側から受信レジスタへの書き込みは行わず、2 系統のチャンネル番号がそれぞれ 128 と 64 になることをレジスタと VRAM の両方で検査する。
 
+[RomFilesSuite](src/test/scala/scsnes/RomFilesSuite.scala) で通常版と分割版のセーブの共有、ZIP 内の順序と欠番、サイズ制限、LoROM / HiROM / ExHiROM の RESET 後の実行を検査する。Type 1 は [Snes9x の並び順](https://github.com/snes9xgit/snes9x/blob/master/memmap.cpp) を参考に、32 KiB ページが奇数番、偶数番の順に格納された場合を想定する。ヘッダ、RESET ベクタ、先頭命令などの評価が十分高く、通常の並びより有力な場合だけ並べ直す。同点では通常の並びを優先する。連番の途中が欠けていればエラーを出す。末尾の分割数が不明な場合、最後の部分の欠落は検出できない。
+
 表示中に CPU や DMA が描画設定を書き換えると、その時点までの画素を確定する。水平位置 22 から 256 ドットを描画し、高解像度では 1 ドットが 2 画素になる。CGRAM は位置 22〜273 で描画側が選んだパレット番号を使う。色を読み書きするときは描画を省略するフレームでも必要な画素を計算する。境界は [Mesen の PPU 実装](https://github.com/SourMesen/Mesen2/blob/master/Core/SNES/SnesPpu.cpp) を参考にした近似で、サブ画面とメイン画面を切り替える半ドットの位相までは再現していない。
 
 スプライトは [ares の OBJ 処理](https://github.com/ares-emulator/ares/blob/master/ares/sfc/ppu/object.cpp) を参考に、次の行に表示する候補を 2 ドットに 1 個ずつ選ぶ。先頭 32 個から逆順に最大 34 枚の 8 画素幅のタイルを読み、描画時にその時点の優先順位とパレットを適用する。表示中の OAM ポートは処理中のオブジェクトに向く。強制ブランク中の選択やタイルの読み飛ばし、OAM の優先順位回転とポート操作の組み合わせには実機確認の余地がある。
@@ -68,7 +70,7 @@ Windows x64、PowerShell 7、JDK 25 で `./ci.ps1` を実行する。手元の�
 
 [blargg の音源テスト](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100/blargg-spc-6) では `spc_timer`、`spc_mem_access_times`、`spc_dsp6` の PASSED TESTS と完了ポート値を確認する。`spc_dsp6` は再生中の BRR 書き換えを含み、9,400 フレーム後に最終項目 `Timing/Voice/V9 envx` の表示も検査する。2 サンプルごとの発音開始と 4 サンプルごとの音量更新の位相は単体テストでも検査する。`spc_smp` は既定の互換 IPL では `verify IPL ROM` で実機のバイト列と一致しないため、この見出しまでの進行のみを検査する。PeterLemon の 7 本は各命令コードで PASS が 2 件以上表示され、5 フレームごとの観測で FAIL がないことを検査する。
 
-[RasterSuite](src/test/scala/scsnes/RasterSuite.scala) は走査線途中のポート操作と CPU 命令で画素や状態フラグを検査する。[RasterChecks](src/test/scala/scsnes/RasterChecks.scala) は [固定版の公開診断](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) から [47 本](project/raster.sha256) を使用する。表示制御と HDMA の 17 本は対照画面との違いや変化する領域を調べる。VRAM と Mode 7 の 18 本は転送方式を変えた画像の一致や行・列の境界を検査する。残り 12 本は文字、ウィンドウ、スクロール、スプライトの画面をこの実装の画像ハッシュと照合し、回帰を検出する。実機画像との完全一致は判定しない。
+[RasterSuite](src/test/scala/scsnes/RasterSuite.scala) は走査線途中のポート操作と CPU 命令で画素や状態フラグを検査する。[RasterChecks](src/test/scala/scsnes/RasterChecks.scala) は [固定版の公開診断](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) から [47 本](project/raster.sha256) を使用する。全フレームを描画する場合と最終フレームだけを描画する場合で、各フレームの実行位置、WRAM、PPU レジスタ、VRAM、CGRAM、OAM と最終画像を照合する。表示制御と HDMA の 17 本は対照画面との違いや変化する領域を調べる。VRAM と Mode 7 の 18 本は転送方式を変えた画像の一致や行・列の境界を検査する。残り 12 本は文字、ウィンドウ、スクロール、スプライトの画面をこの実装の画像ハッシュと照合し、回帰を検出する。実機画像との完全一致は判定しない。
 
 [NESER の公開 ROM](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) 41 本はテスト用の絵柄とレジスタ設定を基に期待値を計算する。解像度切替は 100 行目の境界を含む全画素、色演算は各色の組み合わせ、スプライトは表示範囲・重なり・折り返しなどを検査する。画面の縦方向は非インターレース時に 224 行で比較する。
 

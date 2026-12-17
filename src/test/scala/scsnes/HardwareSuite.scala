@@ -138,6 +138,84 @@ class HardwareSuite extends munit.FunSuite:
     assert(m.cpu.stopped)
   }
 
+  test("VRAM ports step while blocked and prefetch only during forced or vertical blank") {
+    for height <- Seq(224,239) do
+      val p = new Ppu(false)
+      p.write(51,if height == 239 then 4 else 0)
+      p.write(21,128)
+      p.vram(0) = 0x1234
+      p.vram(1) = 0x5678
+      p.write(22,0,1) // prefetch in forced blank
+      p.write(0,15,1)
+      assertEquals(p.read(57,100,1,0),0x34)
+      assertEquals(p.read(58,300,1,0),0x12)
+      assertEquals(p.read(57,300,1,0),0) // preceding refill denied, even in HBlank
+      p.write(22,0,height)
+      p.write(24,0xab,height)
+      p.write(25,0xcd,height)
+      assertEquals(p.vram(0),0x1234)
+      p.write(24,0xef,height+1)
+      p.write(25,0x45,height+1)
+      assertEquals(p.vram(1),0x45ef)
+      assertEquals(p.read(57,0,height+1,0),0)
+      p.write(22,1,height+1)
+      assertEquals(p.read(57,0,height+1,0),0xef)
+  }
+
+  test("CPU and DMA respect VRAM ownership even when a transfer starts during display") {
+    val m = new Machine(Cartridge.parse(rom()))
+    m.write(0x2100,15)
+    m.write(0x2118,0x80)
+    m.wram(512) = 42
+    Seq(0,24,0,2,126,1,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+    m.write(0x420b,1)
+    m.write(0x2100,128)
+    m.write(0x2118,0x5a)
+    assertEquals(m.ppu.vram.take(3).toList,List(0,0,0x5a))
+  }
+
+  test("A bank DMA spanning two fields writes only the part inside vertical blank") {
+    val bytes = rom()
+    Array(0xa9,1,0x8d,0x0b,0x42,0xdb).map(_.toByte).copyToArray(bytes)
+    val m = new Machine(Cartridge.parse(bytes))
+    java.util.Arrays.fill(m.wram,0x5a.toByte)
+    m.write(0x2100,15)
+    m.write(0x2115,128)
+    m.write(0x4300,1)
+    m.write(0x4301,24)
+    m.write(0x4304,0x7e)
+    m.frame(false)
+    m.frame(false)
+    assert(m.cpu.stopped)
+    // Each line has 1364 clocks minus 40 for refresh. Allow a partial
+    // word at either edge and the initial reset and DMA setup cycles.
+    val words = m.ppu.vram
+    val start = words.indexWhere(_ != 0)
+    val end = words.lastIndexWhere(_ != 0)
+    assert(start > 18500 && start < 18620)
+    assert(end > 21600 && end < 21700)
+    assert(words.slice(start+1,end).forall(_ == 0x5a5a))
+  }
+
+  test("OAM and CGRAM hold separate low bytes across interleaved writes") {
+    val p = new Ppu(false)
+    p.write(4,0x13)
+    p.write(34,0x57)
+    p.write(4,0x24)
+    p.write(34,0xe8)
+    assertEquals(p.oam.take(2).toList,List(0x13,0x24))
+    assertEquals(p.palette(0),0x6857)
+  }
+
+  test("STAT78 cannot clear the counter latch while WRIO holds the input low") {
+    val m = new Machine(Cartridge.parse(rom()))
+    m.write(0x4201,0)
+    for _ <- 1 to 2 do assertEquals(m.read(0x213f)&64,64)
+    m.write(0x4201,128)
+    assertEquals(m.read(0x213f)&64,64)
+    assertEquals(m.read(0x213f)&64,0)
+  }
+
   test("DMA mode 1 streams little endian VRAM words and updates the source") {
     val m = new Machine(Cartridge.parse(rom()))
     m.write(0x2115,128)

@@ -9,7 +9,7 @@ final class Ppu(pal: Boolean):
   val r = new Array[Int](64)
   r(0) = 128
   val pixels = Array.fill(512*478)(0xff000000)
-  private var vm, buffer, cg, low, oa, original, scrollLatch, m7Latch, fixed = 0
+  private var vm, buffer, cg, cgLow, oamLow, oa, original, scrollLatch, m7Latch, fixed = 0
   private var h, v, status = 0
   private var field = 1 // beginFrame toggles into field zero on power-up
   private var hHigh, vHigh, latched = false
@@ -40,9 +40,12 @@ final class Ppu(pal: Boolean):
     else
       val mask = (1 << (7+n))-1
       (vm & (32767 ^ mask)) | ((vm << 3) & mask) | ((vm >> (4+n)) & 7)
-  private def advance(high: Boolean, reading: Boolean): Unit =
+  private def vramAvailable(y: Int) = (r(0) & 128) != 0 || y > height
+  private def prefetch(y: Int): Unit =
+    buffer = if vramAvailable(y) then vram(vindex) else 0
+  private def advance(high: Boolean, reading: Boolean, y: Int): Unit =
     if high == ((r(21) & 128) != 0) then
-      if reading then buffer = vram(vindex)
+      if reading then prefetch(y)
       vm = (vm + ((r(21) & 3) match
         case 0 => 1
         case 1 => 32
@@ -51,14 +54,14 @@ final class Ppu(pal: Boolean):
   // Each PPU holds its own last read. Bits left undriven by a port
   // see that chip's data bus, independent of intervening CPU accesses.
   private var bus1, bus2 = 0
-  def read(reg: Int, x: Int, y: Int, open: Int): Int =
-    val data = readPort(reg,x,y,open)
+  def read(reg: Int, x: Int, y: Int, open: Int, latchEnabled: Boolean = true): Int =
+    val data = readPort(reg,x,y,open,latchEnabled)
     reg match
       case 52 | 53 | 54 | 56 | 57 | 58 | 62 => bus1 = data
       case 59 | 60 | 61 | 63 => bus2 = data
       case _ => ()
     data
-  private def readPort(reg: Int,x: Int,y: Int,open: Int): Int = reg match
+  private def readPort(reg: Int,x: Int,y: Int,open: Int,latchEnabled: Boolean): Int = reg match
     case 4 | 5 | 6 | 8 | 9 | 10 | 20 | 21 | 22 | 24 | 25 | 26 |
          36 | 37 | 38 | 40 | 41 | 42 => bus1
     case 52 | 53 | 54 => ((matrix(2)*r(28).toByte) >> (8*(reg-52))) & 255
@@ -69,7 +72,7 @@ final class Ppu(pal: Boolean):
       b
     case 57 | 58 =>
       val data = buffer
-      advance(reg == 58,true)
+      advance(reg == 58,true,y)
       if reg == 57 then data & 255 else data >> 8
     case 59 =>
       val b = palette(cg >> 1)
@@ -79,22 +82,23 @@ final class Ppu(pal: Boolean):
     case 61 => vHigh = !vHigh; if vHigh then v & 255 else (v >> 8) | (bus2 & 254)
     case 62 => status | (bus1 & 16) | 1
     case 63 =>
-      val result = (field << 7) | (bus2 & 32) | (if latched then 64 else 0) | (if pal then 16 else 0) | 3
-      hHigh = false; vHigh = false; latched = false
+      val result = (field << 7) | (bus2 & 32) | (if latched || !latchEnabled then 64 else 0) | (if pal then 16 else 0) | 3
+      hHigh = false; vHigh = false
+      if latchEnabled then latched = false
       result
     case _ => open
 
-  def write(reg: Int, data: Int): Unit =
+  def write(reg: Int, data: Int, y: Int = 0): Unit =
     r(reg) = data
     reg match
       case 2 | 3 =>
         original = ((r(3) & 1) << 9) | (r(2) << 1)
         oa = original
       case 4 =>
+        if (oa & 1) == 0 then oamLow = data
         if oa >= 512 then oam(oIndex) = data
-        else if (oa & 1) == 0 then low = data
-        else
-          oam(oa-1) = low
+        else if (oa & 1) != 0 then
+          oam(oa-1) = oamLow
           oam(oa) = data
         oa = (oa+1) & 1023
       case n if n >= 13 && n <= 20 =>
@@ -107,17 +111,19 @@ final class Ppu(pal: Boolean):
           m7Latch = data
       case 22 | 23 =>
         vm = if reg == 22 then (vm & 0xff00) | data else (vm & 255) | (data << 8)
-        buffer = vram(vindex)
+        prefetch(y)
       case 24 | 25 =>
-        val at = vindex
-        vram(at) = if reg == 24 then (vram(at) & 0xff00) | data else (vram(at) & 255) | (data << 8)
-        advance(reg == 25,false)
+        // The port still steps its word address when rendering owns VRAM.
+        if vramAvailable(y) then
+          val at = vindex
+          vram(at) = if reg == 24 then (vram(at) & 0xff00) | data else (vram(at) & 255) | (data << 8)
+        advance(reg == 25,false,y)
       case n if n >= 27 && n <= 32 =>
         matrix(n-25) = ((data << 8) | m7Latch).toShort.toInt
         m7Latch = data
       case 33 => cg = data << 1
       case 34 =>
-        if (cg & 1) == 0 then low = data else palette(cg >> 1) = low | ((data & 127) << 8)
+        if (cg & 1) == 0 then cgLow = data else palette(cg >> 1) = cgLow | ((data & 127) << 8)
         cg = (cg+1) & 511
       case 50 =>
         val c = data & 31

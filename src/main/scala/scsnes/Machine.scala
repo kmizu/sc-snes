@@ -191,7 +191,7 @@ final class Machine(val cart: Cartridge) extends Bus:
 
   private def readIO(reg: Int): Int = reg match
     case 0x2137 if io(0x201) < 128 => busValue
-    case r if r >= 0x2100 && r <= 0x213f => ppu.read(r & 63,hdot(readTime),verticalLine(readTime),busValue)
+    case r if r >= 0x2100 && r <= 0x213f => ppu.read(r & 63,hdot(readTime),verticalLine(readTime),busValue,io(0x201) >= 128)
     case r if r >= 0x2140 && r <= 0x217f =>
       syncAudioPort()
       apu.output(r & 3)
@@ -225,7 +225,7 @@ final class Machine(val cart: Cartridge) extends Bus:
     case _ => busValue
 
   private def writeIO(reg: Int, v: Int): Unit = reg match
-    case r if r >= 0x2100 && r < 0x2134 => ppu.write(r & 63,v)
+    case r if r >= 0x2100 && r < 0x2134 => ppu.write(r & 63,v,verticalLine(cycleTime))
     case r if r >= 0x2140 && r <= 0x217f =>
       syncAudioPort()
       apu.input(r & 3) = v

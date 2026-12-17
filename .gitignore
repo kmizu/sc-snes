@@ -21,6 +21,7 @@ BS-X.bin
 BSX????-*.bin
 stbios.bin
 *.srm
+*.sav
 *.rtc
 *.rom
 *.state

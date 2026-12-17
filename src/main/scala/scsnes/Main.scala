@@ -47,6 +47,10 @@ class Player extends Application:
   private var path: Option[Path] = None
   private var slotB: Option[Path] = None
   private var snapshot = Array.emptyByteArray
+  private val twin = new TurboFileTwin(Some(saves.resolve("turbo-file-twin.sav")))
+  private var twinBank = pref.getInt("twinBank",0).max(0).min(4)
+  twin.select(twinBank)
+  twin.protectedMode = pref.getBoolean("twinProtect",false)
   private val devices = Array.tabulate(2)(i =>
     DeviceKind.values.find(_.toString == pref.get("port"+i,"Pad")).getOrElse(DeviceKind.Pad))
   private var mousePort = -1
@@ -207,6 +211,7 @@ class Player extends Application:
     paint()
 
   private def save(): Unit = current.foreach { m =>
+    twin.save()
     if m.cart.pack.exists(_.dirty) || (m.cart.battery && (!Arrays.equals(m.cart.ram,snapshot) || m.cart.clockDirty)) then
       m.cart.save(saves)
       snapshot = m.cart.ram.clone()
@@ -336,6 +341,7 @@ class Player extends Application:
 
   private def configuredMachine(cart: Cartridge): Machine =
     val machine = new Machine(cart)
+    machine.ports.foreach(_.storage = twin)
     machine.expansion match
       case d: Dsp1 => d.legacyDistance = pref.getBoolean("dsp1Old."+cart.id,false)
       case _ => ()
@@ -469,6 +475,7 @@ class Player extends Application:
     def deviceName(k: DeviceKind): String = k match
       case DeviceKind.Pad => tr("標準パッド","Gamepad")
       case DeviceKind.NttKeypad => tr("NTTデータキーパッド","NTT Data Keypad")
+      case DeviceKind.TurboFile => tr("ターボファイルツイン","Turbo File Twin")
       case DeviceKind.Empty => tr("未接続","Disconnected")
       case DeviceKind.Mouse => tr("スーパーファミコンマウス","SNES Mouse")
       case DeviceKind.Multitap => tr("マルチタップ","Multitap")
@@ -484,7 +491,7 @@ class Player extends Application:
         entry.setSelected(k == devices(i))
         entry.setOnAction { _ =>
           devices(i) = k
-          if k == DeviceKind.NttKeypad && devices(1-i) == k then devices(1-i) = DeviceKind.Pad
+          if (k == DeviceKind.NttKeypad || k == DeviceKind.TurboFile) && devices(1-i) == k then devices(1-i) = DeviceKind.Pad
           val pointing = Set(DeviceKind.Mouse,DeviceKind.Scope,DeviceKind.Justifier,DeviceKind.DualJustifier)
           if pointing(k) && pointing(devices(1-i)) then devices(1-i) = DeviceKind.Pad
           for j <- devices.indices do pref.put("port"+j,devices(j).toString)
@@ -493,6 +500,27 @@ class Player extends Application:
         }
         menu.getItems.add(entry)
       input.getItems.add(menu)
+    if devices.contains(DeviceKind.TurboFile) then
+      val bankMenu = new Menu(deviceName(DeviceKind.TurboFile))
+      val banks = new ToggleGroup
+      for index <- 0 to 4 do
+        val entry = new RadioMenuItem(if index == 0 then "STF (128 KiB)" else s"TFII $index (8 KiB)")
+        entry.setToggleGroup(banks)
+        entry.setSelected(index == twinBank)
+        entry.setOnAction { _ =>
+          twin.select(index)
+          twinBank = index
+          pref.putInt("twinBank",index)
+        }
+        bankMenu.getItems.add(entry)
+      val protect = new CheckMenuItem(tr("書き込み保護","Write protect"))
+      protect.setSelected(twin.protectedMode)
+      protect.setOnAction { _ =>
+        twin.protectedMode = protect.isSelected
+        pref.putBoolean("twinProtect",protect.isSelected)
+      }
+      bankMenu.getItems.addAll(new SeparatorMenuItem,protect)
+      input.getItems.add(bankMenu)
     if devices.contains(DeviceKind.NttKeypad) then
       input.getItems.add(item(tr("NTTデータキーパッドの操作…","NTT Data Keypad controls…")) {
         alert(Alert.AlertType.INFORMATION,deviceName(DeviceKind.NttKeypad),

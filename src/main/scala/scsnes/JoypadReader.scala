@@ -18,8 +18,8 @@ private[scsnes] final class JoypadReader(ports: Array[ControllerPort], io: Array
     manual = high
 
   private def latch(): Unit =
-    ports(0).latch()
-    ports(1).latch()
+    ports(0).latch(io(0x201))
+    ports(1).latch(io(0x201))
 
   def start(vblank: Int, phase: Int): Unit =
     // First 256-clock boundary at least 130 clocks into vblank.

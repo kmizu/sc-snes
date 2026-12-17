@@ -1,16 +1,18 @@
 package scsnes
 
 enum DeviceKind:
-  case Pad, Empty, Mouse, Multitap, Scope, Justifier, DualJustifier, NttKeypad
+  case Pad, Empty, Mouse, Multitap, Scope, Justifier, DualJustifier, NttKeypad, TurboFile
 
 /** Both serial data lines of a controller port share a clock. The four-way
   * adapter switches clock and data together, retaining the other pair's place. */
 final class ControllerPort(val pads: Array[Int], port: Int):
   import DeviceKind.*
   private var connected = Pad
+  private[scsnes] var storage = new TurboFileTwin()
   def kind: DeviceKind = connected
   def kind_=(next: DeviceKind): Unit =
     if next != connected then
+      if next == TurboFile then storage.reset()
       connected = next
       release()
       speed = 0
@@ -76,8 +78,9 @@ final class ControllerPort(val pads: Array[Int], port: Int):
     else if (kind == Justifier || kind == DualJustifier) && !second then x+40
     else -1
 
-  def latch(): Unit =
+  def latch(wrio: Int = 255): Unit =
     kind match
+      case TurboFile => storage.latch((wrio >> (6+port)) & 1)
       case Empty => words(0) = 0
       case Pad => words(0) = (pads(port) << 16) | 65535
       case NttKeypad =>
@@ -114,6 +117,7 @@ final class ControllerPort(val pads: Array[Int], port: Int):
 
   def read(strobe: Boolean,wrio: Int): Int =
     if kind == Empty then 0
+    else if kind == TurboFile then storage.read(strobe,(wrio >> (6+port)) & 1)
     else if strobe then kind match
       case Mouse => speed = (speed+1)%3; 0
       case Multitap => 2

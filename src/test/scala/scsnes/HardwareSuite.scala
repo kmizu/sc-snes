@@ -955,6 +955,72 @@ class HardwareSuite extends munit.FunSuite:
     assert(m.expansion.irq)
   }
 
+  test("Super FX GETB overlaps R14 reads with cached instructions and waits for RON") {
+    for speed <- 0 to 1; split <- Seq(false,true) do
+      val image = rom()
+      image(0x7fd6) = 0x13
+      image(8) = 0x55
+      val m = new Machine(Cartridge.parse(image))
+      Seq(0xae,8,0xef,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
+      m.write(0x3039,speed)
+      m.write(0x301f,0)
+      val hit = 2-speed
+      m.expansion.run(3*hit)
+      assertEquals(m.read(0x3030) & 64,64)
+      m.expansion.run(100)
+      assertEquals(m.read(0x3000),0)
+      m.write(0x303a,16)
+      if split then for _ <- 0 until 5-speed do m.expansion.run(1)
+      else m.expansion.run(5-speed)
+      assertEquals(m.read(0x3030) & 64,64)
+      assertEquals(m.read(0x3000),0)
+      m.expansion.run(1)
+      assertEquals(m.read(0x3030) & 64,0)
+      assertEquals(m.read(0x3000),0x55)
+      m.expansion.run(hit)
+      assert(m.expansion.irq)
+  }
+
+  test("Super FX INC runs while R14 is busy and GETB waits only for the remaining clocks") {
+    for speed <- 0 to 1 do
+      val image = rom()
+      image(0x7fd6) = 0x13
+      image(8) = 0x55
+      val m = new Machine(Cartridge.parse(image))
+      Seq(0xae,8,0xd1,0xef,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
+      m.write(0x3039,speed)
+      m.write(0x303a,16)
+      m.write(0x301f,0)
+      m.expansion.run(3*(2-speed)+5-speed)
+      assertEquals(m.read(0x3002),1)
+      assertEquals(m.read(0x3030) & 64,64)
+      assertEquals(m.read(0x3000),0)
+      m.expansion.run(1)
+      assertEquals(m.read(0x3000),0x55)
+  }
+
+  test("Super FX ROMB preserves a completed host R14 read until the next request") {
+    val image = rom()
+    image(0x7fd6) = 0x13
+    image(8) = 0x55
+    image(0x8008) = 0x66
+    val m = new Machine(Cartridge.parse(image))
+    Seq(0x3f,0xdf,0xef,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
+    m.write(0x3000,1)
+    m.write(0x303a,16)
+    m.write(0x301c,8)
+    m.expansion.run(5)
+    m.write(0x301d,0)
+    m.expansion.run(5)
+    assertEquals(m.read(0x3030) & 64,64)
+    m.expansion.run(1)
+    assertEquals(m.read(0x3030) & 64,0)
+    m.write(0x301f,0)
+    m.expansion.run(100)
+    assertEquals(m.read(0x3036),1)
+    assertEquals(m.read(0x3000),0x55)
+  }
+
   test("Super FX cached LDW waits for RAM access without requiring ROM") {
     val m = board(0x20,0x13)
     m.write(0x700000,0x34)

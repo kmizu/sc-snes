@@ -13,6 +13,16 @@ final class SuperFx(cart: Cartridge) extends Expansion:
   private var sfr, pbr, rombr, rambr, cfgr, screen, mode, speed, cbr = 0
   private var src, dst, color, options, last, budget = 0
   private var pipe = 1
+  private var romData, romTicks = 0
+  private def requestRom(): Unit =
+    romTicks = 6-speed
+    sfr |= 64
+  private def advanceRom(ticks: Int): Unit =
+    if romTicks > 0 && (mode & 16) != 0 then
+      romTicks = math.max(0,romTicks-ticks)
+      if romTicks == 0 then
+        romData = memory(rombr,r(14))
+        sfr &= ~64
   private var jumped = false
   private def flag(f: Int,b: Boolean): Unit = sfr = if b then sfr | f else sfr & ~f
   private def has(f: Int) = (sfr & f) != 0
@@ -71,6 +81,7 @@ final class SuperFx(cart: Cartridge) extends Expansion:
         val n = (a & 31)/2
         val shift = (a & 1)*8
         r(n) = (r(n) & ~(255 << shift)) | (v << shift)
+        if n == 14 then requestRom()
         if (a & 31) == 31 then sfr |= 32
       else (a & 15) match
         case 0 =>
@@ -78,10 +89,9 @@ final class SuperFx(cart: Cartridge) extends Expansion:
             stop()
             cbr = 0
             invalidate()
-          sfr = (sfr & 0xff00) | (v & 62)
+          sfr = (sfr & 0xff40) | (v & 62)
         case 1 => sfr = (sfr & 255) | ((v & 0x93) << 8)
         case 4 => pbr = v & 127; invalidate()
-        case 6 => rombr = v & 127
         case 7 => cfgr = v
         case 8 => screen = v << 10
         case 9 => speed = v & 1
@@ -133,6 +143,7 @@ final class SuperFx(cart: Cartridge) extends Expansion:
     b
   private def put(n: Int,v: Int): Unit =
     r(n) = v & 65535
+    if n == 14 then requestRom()
     if n == 15 then jumped = true
   private def nz(v: Int,sign: Int = 32768): Int =
     flag(2,(v & 65535) == 0)
@@ -179,20 +190,40 @@ final class SuperFx(cart: Cartridge) extends Expansion:
     budget -= bpp
 
   def run(clocks: Int): Unit =
-    if !has(32) then return
+    if !has(32) then
+      advanceRom(clocks)
+      return
+    var remaining = clocks
     budget += clocks
     while budget > 0 && has(32) do
       val op = pipe
       val cost = fetchCost(op)
       if cost < 0 then
+        advanceRom(remaining)
         budget = 0
         return
-      if budget < cost then return
+      // Credit from prior slices has already advanced the independent ROM port.
+      if budget < cost then
+        advanceRom(remaining)
+        return
+      val unused = math.min(remaining,budget-cost)
+      advanceRom(remaining-unused)
+      remaining = unused
+      val sync = op == 0xef || (op == 0xdf && (sfr & 0x300) != 0x200)
+      if sync && romTicks > 0 then
+        val wait = math.min(romTicks,remaining)
+        advanceRom(wait)
+        remaining -= wait
+        budget -= wait
+        if romTicks > 0 then
+          budget = cost
+          return
       budget -= cost
       pipe = fetch()
       jumped = false
       execute(op)
       if !jumped then r(15) = (r(15)+1) & 65535
+    advanceRom(remaining)
     if !has(32) then budget = 0
 
   private def execute(op: Int): Unit =
@@ -315,10 +346,10 @@ final class SuperFx(cart: Cartridge) extends Expansion:
       case 223 =>
         if alt == 3 then rombr = l & 127
         else if two then rambr = l & 1
-        else setColor(memory(rombr,r(14)))
+        else setColor(romData)
       case b if b < 239 => put(n,nz(r(n)-1))
       case 239 =>
-        val data = memory(rombr,r(14))
+        val data = romData
         val result = alt match
           case 0 => data
           case 1 => (data << 8) | (l & 255)

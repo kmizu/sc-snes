@@ -45,6 +45,13 @@ final class Ppu(pal: Boolean):
   // Windows, CGRAM and color math still act on each emitted dot.
   private val heldPixel = new Array[Int](4)
   private val heldUntil = new Array[Int](4)
+  private val affineX = new Array[Int](2)
+  private val affineRemaining = new Array[Int](2)
+  private def resetHorizontal(): Unit =
+    java.util.Arrays.fill(heldUntil,0)
+    java.util.Arrays.fill(affineX,0)
+    java.util.Arrays.fill(affineRemaining,(r(6) >> 4)+1)
+
   private def mosaicRow(line: Int): Int =
     val size = (r(6) >> 4)+1
     if line < mosaicStart then mosaicStart-size else line-(line-mosaicStart)%size
@@ -130,8 +137,13 @@ final class Ppu(pal: Boolean):
 
   def write(reg: Int, data: Int, y: Int = 0, x: Int = 0): Unit =
     if reg == 0 && (r(0) & 128) != 0 && y == height+1 then oa = original
-    if (reg == 5 && (data & 7) != mode) || (reg == 6 && data != r(6)) then
-      java.util.Arrays.fill(heldUntil,0)
+    if reg == 5 && (data & 7) != mode then resetHorizontal()
+    if reg == 6 && r(6) < 16 && data >= 16 && scanY == y then
+      // Width one reloads every dot, even for a hidden layer.
+      var bg = 0
+      while bg < 4 do
+        heldUntil(bg) = heldUntil(bg).max(cursor)
+        bg += 1
     if reg == 6 && (data & 15) != 0 then
       if (r(6) & 15) == 0 || y == 0 then mosaicStart = y+(data >> 4)+1
       else if (r(6) >> 4) != (data >> 4) && y > mosaicStart then
@@ -232,7 +244,7 @@ final class Ppu(pal: Boolean):
     val th = if big then 4 else 3
     val base = ((r(11+bg/2) >> (4*(bg & 1))) & 15) << 12
     val grouped = (r(6) & (1 << bg)) != 0
-    val mosaic = if grouped then (1+(r(6) >> 4)) * (if high then 2 else 1) else 1
+    val size = (r(6) >> 4)+1
     val row = if grouped then mosaicRow(line) else line
     val y = row * (if interlacedBackground then 2 else 1) + (if interlacedBackground && !grouped then field else 0) + 1
     val stride = if lineWidth == 512 && !high then 2 else 1
@@ -273,14 +285,15 @@ final class Ppu(pal: Boolean):
     while x < end do
       val col = x/stride
       val pixel =
-        if mosaic == 1 then sampleTile(col)
+        if size == 1 && (!high || !grouped) && heldUntil(bg) <= col/scale then sampleTile(col)
         else
           val dot = col/scale
           if dot >= heldUntil(bg) then
-            val start = col-col%mosaic
-            heldPixel(bg) = sampleTile(start)
-            heldUntil(bg) = (start+mosaic)/scale
-          heldPixel(bg)
+            // A skipped span can jump over several whole groups.
+            val start = dot-(dot-heldUntil(bg))%size
+            heldPixel(bg) = sampleTile(start*scale)
+            heldUntil(bg) = start+size
+          if grouped then heldPixel(bg) else sampleTile(col)
       if pixel != 0 then
         plot(bg,x,pixel)
         if stride == 2 then plot(bg,x+1,pixel)
@@ -293,8 +306,7 @@ final class Ppu(pal: Boolean):
     val cy = signed(matrix(7))
     val dx = clip(signed(matrix(0))-cx)
     val dy = clip(signed(matrix(1))-cy)
-    val size = if (r(6) & 1) != 0 then (r(6) >> 4)+1 else 1
-    val extSize = if (r(6) & 2) != 0 then (r(6) >> 4)+1 else 1
+    val size = (r(6) >> 4)+1
     val row = if (r(6) & 1) != 0 then mosaicRow(line-1)+1 else line
     val sy7 = if (r(26) & 2) != 0 then 255-row else row
     def origin(i: Int,c: Int) =
@@ -310,30 +322,34 @@ final class Ppu(pal: Boolean):
         val tile = if outside then 0 else vram(((py & 1016) << 4) | ((px >> 3) & 127)) & 255
         vram((tile << 6) | ((py & 7) << 3) | (px & 7)) >> 8
       else 0
+    // Mode 7 holds an input coordinate, before flip and affine transform.
+    // Disabled layers advance by one without consuming the mosaic counter.
+    def coordinate(bg: Int): Int =
+      val value = affineX(bg)
+      if (r(6) & (1 << bg)) == 0 then affineX(bg) += 1
+      else
+        affineRemaining(bg) -= 1
+        if affineRemaining(bg) == 0 then
+          affineRemaining(bg) = size
+          affineX(bg) += size
+      value
+    val stride = if lineWidth == 512 then 2 else 1
     var x = from
     while x < end do
-      val col = if lineWidth == 512 then x/2 else x
-      val c =
-        if size == 1 then sample(col)
-        else
-          if col >= heldUntil(0) then
-            val mx = col-col%size
-            heldPixel(0) = sample(mx)
-            heldUntil(0) = mx+size
-          heldPixel(0)
-      if c != 0 then plot(0,x,(priority(0) << 20) | (if (r(48) & 1) != 0 then 0x8000 | direct(c,0) else c))
+      val mx = coordinate(0)
+      val ex = coordinate(1)
+      val c = sample(mx)
+      if c != 0 then
+        val pixel = (priority(0) << 20) | (if (r(48) & 1) != 0 then 0x8000 | direct(c,0) else c)
+        plot(0,x,pixel)
+        if stride == 2 then plot(0,x+1,pixel)
       if (r(51) & 64) != 0 then
-        val e =
-          if extSize == size then c
-          else if extSize == 1 then sample(col)
-          else
-            if col >= heldUntil(1) then
-              val ex = col-col%extSize
-              heldPixel(1) = sample(ex)
-              heldUntil(1) = ex+extSize
-            heldPixel(1)
-        if (e & 127) != 0 then plot(1,x,(priority(2+(e >> 7)) << 20) | 65536 | (e & 127))
-      x += 1
+        val e = if ex == mx then c else sample(ex)
+        if (e & 127) != 0 then
+          val pixel = (priority(2+(e >> 7)) << 20) | 65536 | (e & 127)
+          plot(1,x,pixel)
+          if stride == 2 then plot(1,x+1,pixel)
+      x += stride
 
   private def sprites(line: Int,priority: Array[Int],from: Int,end: Int): Unit =
     val data = objects.pixels(line)
@@ -430,7 +446,7 @@ final class Ppu(pal: Boolean):
     val start = 512*(if tallFrame then line*2+field else line)
     val output = pixels
     if left == 0 || (r(0) & 128) != 0 then
-      java.util.Arrays.fill(heldUntil,0)
+      resetHorizontal()
       priorClip = false
       priorMath = false
     if (r(0) & 128) != 0 then
@@ -455,7 +471,7 @@ final class Ppu(pal: Boolean):
       var bg = 0
       while bg < 4 do
         val depth = depths(mode)(bg)
-        if depth > 0 && ((enabled | r(6)) & (1 << bg)) != 0 then background(bg,line,depth,priority,from,end)
+        if depth > 0 && ((enabled & (1 << bg)) != 0 || r(6) >= 16) then background(bg,line,depth,priority,from,end)
         bg += 1
     if drawObj then sprites(line,priority,from,end)
     val colors = Ppu.colors(r(0) & 15)
@@ -473,7 +489,7 @@ final class Ppu(pal: Boolean):
     if scanY != y then
       scanY = y
       cursor = 0
-      java.util.Arrays.fill(heldUntil,0)
+      resetHorizontal()
       paletteBus = 0
 
   private def advanceDisplay(y: Int,end: Int,render: Boolean,fetch: Boolean): Unit =
@@ -482,11 +498,11 @@ final class Ppu(pal: Boolean):
     if end > cursor then
       // Even a skipped raster segment can latch a mosaic pixel that drives
       // a later CGRAM access. Only its final group survives the write.
-      val sample = fetch || (!render && end < 256 && (r(6) & 15) != 0)
-      val start = if !render && sample then end-1 else cursor
+      val sample = fetch || (!render && end < 256 && (r(6) != 0 || mode == 7))
+      val start = if !render && sample && mode != 7 then end-1 else cursor
       span(y-1,start,end,render,sample)
       cursor = end
-    else if !render && fetch && end > 0 then
+    else if !render && fetch && end > 0 && mode != 7 then
       span(y-1,end-1,end,false,true)
 
   private[scsnes] def finish(y: Int,render: Boolean): Unit =

@@ -137,7 +137,62 @@ class HardwareSuite extends munit.FunSuite:
           List.fill(6)(0xff0000) ++ List(255,255,0xff00))
   }
 
-  test("Mode 7 mosaic retains the sampled texel across horizontal flip for BG1 and EXTBG") {
+  test("Horizontal mosaic finishes the current group before reloading a new width") {
+    for mode <- 0 to 6; size <- Seq(1,3,6) do
+      val p = new Ppu(false)
+      p.write(0,15)
+      p.write(5,mode)
+      p.write(6,0x41)
+      p.write(11,1)
+      p.write(44,1)
+      p.write(45,1)
+      p.palette(1) = 31
+      p.palette(2) = 31 << 5
+      for row <- 0 until 8 do
+        p.vram(0x1000+row) = 255
+        p.vram(0x2000+row) = 0xff00
+        if mode >= 5 then p.vram(0x2010+row) = 0xff00
+      p.writeAt(11,2,23,1,true,1)
+      p.writeAt(6,((size-1)<<4)|1,24,1,true,0x41)
+      p.writeAt(11,3,27,1,true,2)
+      p.finish(1,true)
+      val scale = if mode >= 5 then 2 else 1
+      val expected = List.fill(5*scale)(0xff0000) ++ List.fill(size*scale)(0xff00) ++ List.fill(scale)(0)
+      assertEquals(p.pixels.take(expected.size).map(_ & 0xffffff).toList,expected,s"mode=$mode size=$size")
+  }
+
+  test("Changing mosaic width from one starts a group on the next dot") {
+    val p = new Ppu(false)
+    p.write(0,15)
+    p.write(6,1)
+    p.write(11,1)
+    p.write(44,1)
+    p.palette(1) = 31
+    for row <- 0 until 8 do p.vram(0x1000+row) = 0x10
+    p.writeAt(6,0x31,24,1,true,1)
+    p.finish(1,true)
+    assertEquals(p.pixels.take(8).map(_ & 0xffffff).toList,
+      List.fill(3)(0) ++ List.fill(4)(0xff0000) ++ List(0))
+  }
+
+  test("Enabling mosaic after a tile base change selects the pixel latched while disabled") {
+    val p = new Ppu(false)
+    p.write(0,15)
+    p.write(6,0x72)
+    p.write(11,1)
+    p.write(44,1)
+    p.palette(1) = 31
+    p.palette(2) = 31 << 5
+    p.vram(0x1001) = 255
+    p.vram(0x2001) = 0xff00
+    p.writeAt(11,2,23,1,true,1)
+    p.writeAt(6,0x71,25,1,true,0x72)
+    p.finish(1,true)
+    assertEquals(p.pixels.take(8).map(_ & 0xffffff).toList,
+      List.fill(2)(0xff0000) ++ List.fill(2)(0xff00) ++ List.fill(4)(0xff0000))
+  }
+
+  test("Mode 7 mosaic holds the coordinate before applying horizontal flip for BG1 and EXTBG") {
     for bg <- Seq(1,2) do
       val p = new Ppu(false)
       p.write(0,15)
@@ -153,7 +208,29 @@ class HardwareSuite extends munit.FunSuite:
       p.vram(7) = 0x200
       p.writeAt(26,1,24,1,true,0)
       p.finish(1,true)
-      assertEquals(p.pixels.take(9).map(_ & 0xffffff).toList,List.fill(8)(0xff0000) :+ 0xff00)
+      assertEquals(p.pixels.take(9).map(_ & 0xffffff).toList,List.fill(3)(0xff0000) ++ List.fill(6)(0xff00))
+  }
+
+  test("Mode 7 reloads the new coordinate step at the old block boundary") {
+    for bg <- Seq(1,2); hires <- Seq(false,true) do
+      val p = new Ppu(false)
+      p.write(0,15)
+      p.write(5,7)
+      p.write(6,0x40 | bg)
+      p.write(51,if hires then 72 else 64)
+      p.write(44,bg)
+      p.write(45,bg)
+      p.write(27,0)
+      p.write(27,1)
+      p.palette(1) = 31
+      p.palette(2) = 31 << 5
+      p.vram(0) = 0x100
+      p.vram(3) = 0x200
+      p.writeAt(6,0x20 | bg,23,1,true,0)
+      p.finish(1,true)
+      val scale = if hires then 2 else 1
+      val expected = List.fill(5*scale)(0xff0000) ++ List.fill(3*scale)(0xff00) ++ List.fill(scale)(0)
+      assertEquals(p.pixels.take(expected.size).map(_ & 0xffffff).toList,expected)
   }
 
   test("High resolution mosaic counts pairs of screen pixels") {

@@ -1349,6 +1349,64 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(s.read(0x400005),0)
   }
 
+  test("SA-1 division matches hardware quotient and remainder through an I-RAM program") {
+    // SnesLab SA-1 Hardware Behavior, Arithmetic Control, settled reads.
+    val vectors = Seq(
+      (0x87f8,0xfffb,0,0x7808), (0x8000,0x8000,0xffff,0),
+      (0x8000,0x492a,0xffff,0x36d6), (0x8000,0x0101,0xff81,0x81),
+      (0x53fe,0x37,0x186,0x34), (0x87f8,0,1,0x7808),
+      (0x80f8,0,1,0x7f08), (0x8000,0,1,0x8000))
+    for (a,b,q,r) <- vectors do
+      val m = board(0x23,0x35)
+      val sa = m.expansion.asInstanceOf[Sa1]
+      m.write(0x2229,1)
+      // Enable shared writes, select division, switch to 16-bit A,
+      // write operands, wait, then copy both results to shared RAM.
+      val program = Seq(0xa9,1,0x8d,0x2a,0x22,0x8d,0x50,0x22,0x18,0xfb,0xc2,0x20,
+        0xa9,a & 255,a >> 8,0x8d,0x51,0x22,0xa9,b & 255,b >> 8,0x8d,0x53,0x22,
+        0xea,0xea,0xea,0xad,6,0x23,0x85,0x80,0xad,8,0x23,0x85,0x82,0xdb)
+      program.zipWithIndex.foreach((v,i) => m.write(0x3000+i,v))
+      m.write(0x2200,0)
+      sa.run(512)
+      assert(sa.cpu.stopped)
+      def word(addr: Int) = m.read(addr) | (m.read(addr+1) << 8)
+      assertEquals((word(0x3080),word(0x3082)),(q,r),f"a=$a%04x b=$b%04x")
+  }
+
+  test("SA-1 zero divisor preserves the dividend magnitude and clears both operands") {
+    val s = board(0x23,0x35).expansion.asInstanceOf[Sa1]
+    s.write(0x2250,1)
+    for a <- Seq(1,0x7fff,0x8000,0xffff) do
+      s.write(0x2251,a & 255)
+      s.write(0x2252,a >> 8)
+      s.write(0x2253,0)
+      s.write(0x2254,0)
+      def word(addr: Int) = s.read(addr) | (s.read(addr+1) << 8)
+      assertEquals(word(0x2306),if a >= 32768 then 1 else 65535)
+      assertEquals(word(0x2308),math.abs(a.toShort.toInt))
+      s.write(0x2253,7)
+      s.write(0x2254,0)
+      assertEquals((word(0x2306),word(0x2308)),(0,0))
+  }
+
+  test("SA-1 cumulative multiplication wraps at signed 40-bit boundaries in both control modes") {
+    for mode <- Seq(2,3); factor <- Seq(-32768,32767) do
+      val s = board(0x23,0x35).expansion.asInstanceOf[Sa1]
+      def result = (0 until 5).foldLeft(0L)((v,i) => v | (s.read(0x2306+i).toLong << (8*i)))
+      s.write(0x2250,mode)
+      s.write(0x2251,0)
+      s.write(0x2252,128)
+      val delta = -32768L*factor
+      val crossing = if factor < 0 then 512 else 513
+      for n <- 1 to crossing+1 do
+        s.write(0x2253,factor & 255)
+        s.write(0x2254,(factor >> 8) & 255)
+        assertEquals(result,(n*delta) & 0xffffffffffL)
+        assertEquals(s.read(0x230b),if n == crossing then 128 else 0)
+      s.write(0x2250,mode)
+      assertEquals(result,0L)
+  }
+
   test("SA-1 signed arithmetic, packed pixels, DMA and bitstream") {
     val m = board(0x23,0x35)
     val s = m.expansion.asInstanceOf[Sa1]
@@ -1357,7 +1415,7 @@ class HardwareSuite extends munit.FunSuite:
     set(0x2250,0,0xf9,255,3,0)
     assertEquals(result,-21)
     set(0x2250,1,0xf9,255,3,0)
-    assertEquals(result,0x0002fffd)
+    assertEquals(result,0x0001fffe)
     s.write(0x2227,128)
     set(0x600000,1,2,3,4)
     assertEquals(m.read(0x400000),0x21)

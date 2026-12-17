@@ -210,8 +210,12 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     (reg(80) & 3) match
       case 0 => accumulator = product & 0xffffffffL
       case 1 =>
-        accumulator = if b == 0 then 0L else
-          (Math.floorDiv(a,b.toLong) & 65535L) | (Math.floorMod(a,b.toLong) << 16)
+        // Only the quotient carries the dividend's sign. The hardware
+        // divider leaves the magnitude in the remainder on divide by zero.
+        val magnitude = math.abs(a)
+        val quotient = if b == 0 then 65535L else magnitude/b
+        val remainder = if b == 0 then magnitude else magnitude%b
+        accumulator = (remainder << 16) | ((if a < 0 then -quotient else quotient) & 65535L)
         reg(81) = 0; reg(82) = 0
       case _ =>
         val sum = ((accumulator << 24) >> 24) + product

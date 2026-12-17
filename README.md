@@ -98,7 +98,7 @@ Windows x64、JDK 25、PowerShell 7 を使用。初回は Maven Central から s
 ./build.ps1 -Run -Rom "C:\Games\game.sfc"
 ./build.ps1 -RomTests               # 公開 ROM を取得し SHA-256 検証後に回帰テスト
 ./build.ps1 -ChipTests              # Super FX / SA-1 / DSP-1 の公開テストとデモ
-./build.ps1 -HardwareTests          # SNES_stuff 15 本、NESER 41 本、音源 23 本、SGB 101 本、JavaFX の操作
+./build.ps1 -HardwareTests          # SNES_stuff 15 本、NESER 41 本、音源 23 本、SGB 102 本、JavaFX の操作
 ./ci.ps1                            # Windows 用の CI 一式
 ./build.ps1 -Package                # 単独で起動できる dist/sc-snes.exe
 ./packaging/Test-Standalone.ps1      # Java のない PATH で起動と終了を確認
@@ -120,6 +120,7 @@ sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設�
 | [CPU・IRQ・NMI・HDMA](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100/KungFuFurby-test-ROMs) | 13 本でスタック転送、割り込みの発生・解除、発生時のバス読み出し、タイマー設定変更、HDMA の初期化・同期・通常 DMA との競合を検査。IRQ と NMI のカウンタ記録を各 4,096 バイト照合 |
 | [NESER](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) | 41 本で HDMA による解像度切替、色演算・輝度、Mode 7、スプライト、タイル単位のスクロールを検査。スクロールは起動状態とテスト側で BG3VOFS を 0 に設定した状態を比較 |
 | [BS Demo Memory Pack](https://github.com/Krokodyl/bsdemo-mpack/tree/0ff55cce8f0ca0807bad3911b7fbf9d0dc84f9fe) | BIOS を使わずに `.bs` を起動し、コントローラで時刻を表示。2 月 29 日から 3 月 1 日への切り替わりを検査 |
+| [Tobu Tobu Girl（Tangram Games）](https://tangramgames.dk/tobutobugirl/) | [公開版](https://github.com/gbdev/database/tree/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/tobutobugirl) を SGB で実行。タイトル、Plains の選択、プレイヤーの移動と上スクロールを 5 画面で照合し、プレイ中の PCM 出力も検査 |
 | [Mooneye](https://github.com/Gekkio/mooneye-test-suite/tree/443f6e1) | GB 側で SGB 向け 67 本とメモリ切替 28 本を実行し、終了位置と合格を表すレジスタ 6 個の値を照合 |
 | [blargg の GB 診断](https://github.com/retrio/gb-test-roms/tree/c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15) | SGB で CPU、命令時間、メモリアクセス 2 本、HALT、音源の 6 本を実行し、SNES 側の合格画面全体を照合 |
 | [BeagleSatella](https://github.com/hendersa/BeagleSatellaviewTestRom/tree/d3de8564e4c46db83116f7c2926ca61e42b90a77) | コントローラで 2 系統のチャンネル番号を変更し、レジスタと画面に読み戻した値を検査 |

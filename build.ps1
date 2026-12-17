@@ -75,6 +75,7 @@ try {
         Get-CheckedRomFile 'https://gekkio.fi/files/mooneye-test-suite/mts-20240926-1737-443f6e1/mts-20240926-1737-443f6e1.zip' "$path/mooneye.zip" '5CF50314CD3D42EC8F423B0A71B9AB6DBFAD2386D8D88F03687AF1B5B5BABA71'
         $tasks += 'Test / runMain scsnes.Sm83Checks'
         $tasks += 'Test / runMain scsnes.MooneyeChecks'
+        Get-CheckedRomFile 'https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/tobutobugirl/tobu.gb' "$path/tobu.gb" '5D3871CAE77DB2287807E8914FD21F76203E73AA3FEC20955489D45CB4571D8F'
         $tasks += 'Test / runMain scsnes.SgbChecks'
         $path = Join-Path $romdir 'ppu'
         New-Item -ItemType Directory -Path $path -Force | Out-Null

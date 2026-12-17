@@ -7,6 +7,43 @@ import java.nio.charset.StandardCharsets
 /** Exercise both CPUs through the real cartridge bus. Screen hashes include
   * the diagnostic's own PASS/FAIL text, as well as the position of every tile. */
 object SgbChecks:
+  private def screen(p: Ppu): String =
+    require(p.width == 256 && p.rows == 224)
+    val image = ByteBuffer.allocate(256*224*4)
+    for y <- 0 until 224; x <- 0 until 256 do image.putInt(p.pixels(y*512+x))
+    Cartridge.digest(image.array())
+
+  private def play(file: Path): Unit =
+    val m = new Machine(Cartridge.load(file))
+    val checkpoints = Map(
+      1200 -> "665e046057cbb8033fafbbf84c1f4023fa70452ec6333b75d1a0414bfb86eaf9", // title
+      1400 -> "311f97de4b91e105c5449656ca710445331bce6c236a0aa0446625cc662e06fb", // Plains
+      1620 -> "d3513ae727616d73aabe072a0a7c929bc5f8f98ccf500f00f913c836194ef037", // center
+      1645 -> "f2d33a00e65a997004fff8cc31f58809b080b5c51b6916ca205bb309603eeccf", // right
+      1680 -> "7d7ec8aeac4054d36440d128342810b2562775d6653d504a0c50fe86b4b97cb2") // scroll
+    val dsp = m.apu.dsp
+    var audible = 0
+    for frame <- 1 to 1680 do
+      m.pads(0) =
+        if (frame > 1000 && frame <= 1010) || (frame > 1200 && frame <= 1210) then Buttons.mask(3)
+        else if (frame > 1400 && frame <= 1410) || (frame > 1600 && frame <= 1610) then Buttons.mask(8)
+        else if frame > 1620 && frame <= 1635 then Buttons.mask(7) | Buttons.mask(8)
+        else if frame > 1635 && frame <= 1645 then Buttons.mask(7)
+        else if frame > 1645 && frame <= 1660 then Buttons.mask(6)
+        else 0
+      m.frame()
+      if frame >= 1500 then
+        var i = 1
+        while i < dsp.samples*4 do
+          if dsp.pcm(i).toInt.abs > 3 then audible += 1
+          i += 2
+      checkpoints.get(frame).foreach { expected =>
+        val actual = screen(m.ppu)
+        require(actual == expected,s"Tobu Tobu Girl frame $frame output $actual")
+      }
+    require(audible > 10000,s"Tobu Tobu Girl audio $audible")
+    println("SGB Tobu Tobu Girl title, Plains, movement, scrolling and PCM verified")
+
   def main(args: Array[String]): Unit =
     val root = Path.of("target/rom-tests/sgb")
     val tests = Seq(
@@ -25,11 +62,7 @@ object SgbChecks:
         m.frame(frame >= end-2)
         frame += 1
       require(!adapter.gb.cpu.locked && adapter.gb.clocks >= 70000L*end,name)
-      val p = m.ppu
-      require(p.width == 256 && p.rows == 224,name)
-      val image = ByteBuffer.allocate(256*224*4)
-      for y <- 0 until 224; x <- 0 until 256 do image.putInt(p.pixels(y*512+x))
-      val actual = Cartridge.digest(image.array())
+      val actual = screen(m.ppu)
       require(actual == expected,s"$name SNES output $actual")
       if game.ram.nonEmpty then
         val s = game.ram
@@ -38,3 +71,4 @@ object SgbChecks:
         val count = if name.startsWith("dmg_sound") then 12 else 3
         require(text.contains("Passed") && (1 to count).forall(i => text.contains(f"$i%02d:ok")),text)
       println(s"SGB $name PASS screen verified after $end SNES frames")
+    play(root.resolve("tobu.gb"))

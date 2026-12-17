@@ -27,6 +27,57 @@ class HardwareSuite extends munit.FunSuite:
     }
     b
 
+  test("16x16 BG3 offset cells repeat horizontally and sample VOFS and VOFS+8 separately") {
+    val p = new Ppu(false)
+    p.write(0,15)
+    p.write(5,0x42)
+    p.write(9,8)
+    p.write(11,1)
+    p.write(44,1)
+    // BG1 tile color identifies both axes in the first six columns.
+    for row <- 0 to 2; col <- 0 to 5 do
+      val id = 1+row*6+col
+      p.vram(row*32+col) = id
+      p.vram(0x1000+id*16+1) = 255
+      p.vram(row*32+col) |= ((row*2+col)&7) << 10
+    for i <- 0 to 7 do p.palette(1+16*i) = 1+i
+    p.vram(0x800) = 0x2008
+    p.vram(0x820) = 0x2010
+    p.draw(0)
+    def red(x: Int) = (p.pixels(x) >> 16) & 255
+    // The first cell overrides both axes for columns 1 and 2.
+    assertEquals(Seq(0,8,16,24).map(red),Seq(8,41,49,33))
+    p.write(18,8)
+    p.write(18,0)
+    p.draw(0)
+    assertEquals(Seq(0,8,16,24).map(red),Seq(8,58,66,33))
+  }
+
+  test("mixed scanlines keep their colors across HDMA, vblank and frame boundaries") {
+    val p = new Ppu(false)
+    p.beginFrame()
+    p.write(0,15)
+    p.palette(0) = 31
+    p.draw(0)
+    p.write(51,8)
+    p.palette(0) = 31 << 5
+    p.draw(1)
+    p.write(51,0)
+    p.palette(0) = 31 << 10
+    p.draw(2)
+    p.vblank()
+    assertEquals(p.width,512)
+    for x <- 0 until 512 do
+      assertEquals(p.pixels(x),0xffff0000)
+      assertEquals(p.pixels(512+x),0xff00ff00)
+      assertEquals(p.pixels(1024+x),0xff0000ff)
+    p.beginFrame()
+    p.draw(0)
+    p.vblank()
+    p.write(5,5)
+    assertEquals(p.width,256)
+  }
+
   test("LoROM/HiROM reset, native widths, header removal and SRAM persistence") {
     for hi <- Seq(true,false) do
       val cart = Cartridge.parse(new Array[Byte](512) ++ rom(hi))

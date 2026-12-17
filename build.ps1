@@ -62,6 +62,14 @@ try {
             Get-CheckedRomFile "$base/$relative" "$path/$(Split-Path -Leaf $relative)" $hash
         }
         $tasks += 'Test / runMain scsnes.HardwareChecks'
+        $path = Join-Path $romdir 'ppu'
+        New-Item -ItemType Directory -Path $path -Force | Out-Null
+        $base = 'https://raw.githubusercontent.com/rmstdope/snes-test-roms/17b401c2695b54f2dff35e0bca6995217181f100'
+        foreach ($line in Get-Content project/ppu.sha256) {
+            $hash,$relative = $line -split '  ',2
+            Get-CheckedRomFile "$base/$relative" "$path/$(Split-Path -Leaf $relative)" $hash
+        }
+        $tasks += 'Test / runMain scsnes.PpuChecks'
         $tasks += 'Test / runMain scsnes.UiProbe target/rom-tests/hardware/ctrltest_simple.sfc'
     }
     if ($ChipTests) {

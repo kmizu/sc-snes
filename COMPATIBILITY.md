@@ -7,7 +7,7 @@
 | 65C816 | gilyon の full と basic が最終番号で Success。モード切替、リセット、実行幅を単体検査 | 命令内のバスサイクル、割り込みの正確な受付時点、停止時のタイミング |
 | バス、DMA、HDMA | VRAM 転送、A バスと WRAM のアクセス制限、乗算 8 サイクルと除算 16 サイクルの途中経過、直接・間接 HDMA の走査線別出力 | 命令内の内部サイクル位置、DMA と HDMA の競合や途中のレジスタ変化は近似。乗除算 ROM は各 200 フレームで打ち切る |
 | NTSC / PAL | 通常・インターレースのフィールド長、短い走査線と長い走査線、音声サンプル数 | フィールド途中での切替、水平カウンタの一部のドット長 |
-| PPU | BG、OBJ の枚数とタイル数の制限、色演算、ウィンドウ、Mode 7、EXTBG、512×478 の回帰 | 走査線単位で描画。途中のレジスタ変更、メモリのアクセス制限、一部の高解像度・モザイク・オフセット処理 |
+| PPU | BG、OBJ の枚数とタイル数の制限、色演算、ウィンドウ、Mode 7、EXTBG、512×478 の回帰、走査線間の 256 / 512 切替、Mode 2 / 4 / 6 のタイル単位スクロール | 走査線単位で描画。途中のレジスタ変更、メモリのアクセス制限、一部の高解像度・モザイク・オフセット処理 |
 | SPC700 / IPL | gilyon の命令試験、通常転送と高速転送の所要フレーム比較 | 自作の IPL 互換コードのため、起動 ROM を直接読むソフトと厳密な同期に制約 |
 | S-DSP | ガウス補間係数のハッシュ、途中のあふれ、左右の FIR、ノイズ、公開ゲームの PCM 出力 | BRR の先読み、発音開始、エンベロープや DSP レジスタの更新タイミング |
 | 入力 | SDL 仮想パッドの再割り当てと着脱、マルチタップ、マウス、スコープ、Justifier | 物理パッドの試験は手動。ポインターは 1 個。マウス加速と光線銃の検出は近似。キーボード型の特殊機器などは未対応 |
@@ -26,7 +26,11 @@ DSP-3 / 4 と ST010 / 011 は対応するファームウェアが必要。未対
 
 ## 再現手順
 
-Windows x64、PowerShell 7、JDK 25 で `./ci.ps1` を実行する。手元の市販 ROM とセーブは使わない。テスト対象は [HardwareSuite](src/test/scala/scsnes/HardwareSuite.scala)、[NecSuite](src/test/scala/scsnes/NecSuite.scala)、[Cx4Suite](src/test/scala/scsnes/Cx4Suite.scala)、[Spc7110Suite](src/test/scala/scsnes/Spc7110Suite.scala)、[RomChecks](src/test/scala/scsnes/RomChecks.scala)、[HardwareChecks](src/test/scala/scsnes/HardwareChecks.scala)、[ChipChecks](src/test/scala/scsnes/ChipChecks.scala)、[UiProbe](src/test/scala/scsnes/UiProbe.scala) と [単体 EXE の検査](packaging/Test-Standalone.ps1) で確認できる。
+Windows x64、PowerShell 7、JDK 25 で `./ci.ps1` を実行する。手元の市販 ROM とセーブは使わない。テスト対象は [HardwareSuite](src/test/scala/scsnes/HardwareSuite.scala)、[NecSuite](src/test/scala/scsnes/NecSuite.scala)、[Cx4Suite](src/test/scala/scsnes/Cx4Suite.scala)、[Spc7110Suite](src/test/scala/scsnes/Spc7110Suite.scala)、[RomChecks](src/test/scala/scsnes/RomChecks.scala)、[PpuChecks](src/test/scala/scsnes/PpuChecks.scala)、[HardwareChecks](src/test/scala/scsnes/HardwareChecks.scala)、[ChipChecks](src/test/scala/scsnes/ChipChecks.scala)、[UiProbe](src/test/scala/scsnes/UiProbe.scala) と [単体 EXE の検査](packaging/Test-Standalone.ps1) で確認できる。
+
+[NESER の公開 ROM](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) 41 本はテスト用の絵柄とレジスタ設定を基に期待値を計算する。解像度切替は 100 行目の境界を含む全画素、色演算は各色の組み合わせ、スプライトは表示範囲・重なり・折り返しなどを検査する。画面の縦方向は非インターレース時に 224 行で比較する。
+
+タイル単位のスクロール 6 本は説明と異なり起動後の BG3VOFS が −1 だった。このままの出力を部分検査した後、テスト側で BG3VOFS に 0 を書いてから次の画面全体を検査する。ROM のバイト列は変更しない。[SNESdev の説明](https://snes.nesdev.org/wiki/Offset-per-tile) に沿って、BG3 のタイルサイズが 16×16 のときは縦位置に 8 を足してから行番号を求める。
 
 画面ハッシュはこの実装の目視確認済みの出力を基準にする。変更時には画像を見比べ、変更の理由を調べてから基準を更新する。S-DD1 のハッシュは固有のゲームデータを使わず、同一の人工入力を別途 [Snes9x のデコーダ](https://github.com/snes9xgit/snes9x/blob/master/sdd1emu.cpp) に渡して取得した。CI と製品には比較用デコーダを含めていない。
 

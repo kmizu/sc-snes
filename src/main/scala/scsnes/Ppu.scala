@@ -17,12 +17,17 @@ final class Ppu(pal: Boolean):
   private def mode = r(5) & 7
   def height: Int = if (r(51) & 4) != 0 then 239 else 224
   private def hires = mode == 5 || mode == 6
-  def width: Int = if hires || (r(51) & 8) != 0 then 512 else 256
+  private def lineWidth: Int = if hires || (r(51) & 8) != 0 then 512 else 256
+  // HDMA can change BGMODE and SETINI between scanlines. Keep presentation
+  // dimensions independent of the registers left by the vblank handler.
+  private var wideFrame = false
+  def width: Int = if wideFrame then 512 else 256
   def interlacedTiming: Boolean = (r(51) & 1) != 0
   def oddField: Boolean = field != 0
   def interlace: Boolean = hires && interlacedTiming
   def rows: Int = if interlace then 2*height else height
   def beginFrame(): Unit =
+    wideFrame = false
     status = 0
     field ^= 1
   def vblank(): Unit = if (r(0) & 128) == 0 then oa = original
@@ -133,7 +138,7 @@ final class Ppu(pal: Boolean):
       case _ => false
   private def plot(layer: Int,x: Int,px: Int): Unit =
     val bit = 1 << layer
-    val masked = ((r(46) | r(47)) & bit) != 0 && window(layer,if width == 512 then x >> 1 else x)
+    val masked = ((r(46) | r(47)) & bit) != 0 && window(layer,if lineWidth == 512 then x >> 1 else x)
     if (r(44) & bit) != 0 && px > main(x) && (!masked || (r(46) & bit) == 0) then main(x) = px
     if (r(45) & bit) != 0 && px > sub(x) && (!masked || (r(47) & bit) == 0) then sub(x) = px
 
@@ -162,25 +167,28 @@ final class Ppu(pal: Boolean):
     val base = ((r(11+bg/2) >> (4*(bg & 1))) & 15) << 12
     val mosaic = if (r(6) & (1 << bg)) == 0 then 1 else 1+(r(6) >> 4)
     val y = (line - line%mosaic) * (if interlace then 2 else 1) + (if interlace then field else 0) + 1
-    val stride = if width == 512 && !high then 2 else 1
+    val stride = if lineWidth == 512 && !high then 2 else 1
     val off = mode == 2 || mode == 4 || mode == 6
-    val hori = sx(bg) * (if high then 2 else 1)
+    val scale = if high then 2 else 1
+    val hori = sx(bg) * scale
+    val fine = sx(bg) & 7
+    val offsetShift = if (r(5) & 64) != 0 then 4 else 3
     var x = 0
-    while x < width do
+    while x < lineWidth do
       val col = x/stride
       val screenX = col-col%mosaic
       var px = screenX+hori
       var py = y+sy(bg)
-      if off && screenX + (hori & 7) >= 8 then
-        val ox = ((screenX + (hori & 7) - 8) >> 3) + (sx(2) >> 3)
-        val oy = sy(2) >> 3
-        val hv = tilemap(2,ox,oy)
+      if off && screenX + fine*scale >= 8*scale then
+        // OPT columns are in 256-dot coordinates, even in mode 6.
+        val ox = ((sx(2) & ~7) + screenX/scale + fine - 8) >> offsetShift
+        val hv = tilemap(2,ox,sy(2) >> offsetShift)
         val mask = 0x2000 << bg
         if (hv & mask) != 0 then
           if mode == 4 && (hv & 32768) != 0 then py = y+hv
-          else px = screenX + (hori & 7) + (hv & 0x3f8)
+          else px = screenX + (fine + (hv & 0x3f8))*scale
         if mode != 4 then
-          val vv = tilemap(2,ox,oy+1)
+          val vv = tilemap(2,ox,(sy(2)+8) >> offsetShift)
           if (vv & mask) != 0 then py = y+vv
       val tile = tilemap(bg,px >> tw,py >> th)
       if (tile & 0x4000) != 0 then px = ~px
@@ -213,8 +221,8 @@ final class Ppu(pal: Boolean):
     val u = origin(2,cx)
     val v = origin(4,cy)
     var x = 0
-    while x < width do
-      val col = if width == 512 then x/2 else x
+    while x < lineWidth do
+      val col = if lineWidth == 512 then x/2 else x
       val mx = col-col%size
       val xx = if (r(26) & 1) != 0 then 255-mx else mx
       val px = (u + matrix(2)*xx) >> 8
@@ -280,17 +288,17 @@ final class Ppu(pal: Boolean):
       i -= 1
     if render then
       var x = 0
-      while x < width do
-        val px = obj(if width == 512 then x/2 else x)
+      while x < lineWidth do
+        val px = obj(if lineWidth == 512 then x/2 else x)
         if px != 0 then plot(4,x,px)
         x += 1
 
   private def mask(rule: Int,inside: Boolean) = rule == 3 || rule == (if inside then 2 else 1)
   private def combine(x: Int): Int =
-    if width == 512 && (x & 1) == 0 then return sub(x) & 32767
+    if lineWidth == 512 && (x & 1) == 0 then return sub(x) & 32767
     val a = main(x)
     val b = sub(x)
-    val inside = (r(48) & 240) != 0 && window(5,if width == 512 then x >> 1 else x)
+    val inside = (r(48) & 240) != 0 && window(5,if lineWidth == 512 then x >> 1 else x)
     val clip = mask(r(48) >> 6,inside)
     val color = if clip then 0 else a & 32767
     val op = r(49)
@@ -308,8 +316,22 @@ final class Ppu(pal: Boolean):
         math.min(31,math.max(0,c >> half)) << shift
       channel(0) | channel(5) | channel(10)
 
+  private def doubleLine(start: Int): Unit =
+    var x = 255
+    while x >= 0 do
+      val c = pixels(start+x)
+      pixels(start+2*x) = c
+      pixels(start+2*x+1) = c
+      x -= 1
+
   def draw(line: Int,render: Boolean = true): Unit =
     val start = 512*(if interlace then line*2+field else line)
+    if render && !wideFrame && lineWidth == 512 then
+      wideFrame = true
+      var y = 0
+      while y < line do
+        doubleLine(512*y)
+        y += 1
     if (r(0) & 128) != 0 then
       if !render then return
       java.util.Arrays.fill(pixels,start,start+512,0xff000000)
@@ -335,9 +357,10 @@ final class Ppu(pal: Boolean):
     if drawObj then sprites(line,priority,true)
     val colors = Ppu.colors(r(0) & 15)
     var x = 0
-    while x < width do
+    while x < lineWidth do
       pixels(start+x) = colors(combine(x))
       x += 1
+    if wideFrame && lineWidth == 256 then doubleLine(start)
 
 object Ppu:
   private val colors = Array.tabulate(16,32768) { (brightness, c) =>

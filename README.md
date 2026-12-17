@@ -79,7 +79,7 @@ Windows x64、JDK 25、PowerShell 7 を使用。初回は Maven Central から s
 ./build.ps1 -Run -Rom "C:\Games\game.sfc"
 ./build.ps1 -RomTests               # 公開 ROM を取得し SHA-256 検証後に回帰テスト
 ./build.ps1 -ChipTests              # Super FX / SA-1 / DSP-1 の公開テストとデモ
-./build.ps1 -HardwareTests          # SNES_stuff 15 本と JavaFX の操作
+./build.ps1 -HardwareTests          # SNES_stuff 15 本、NESER 41 本、JavaFX の操作
 ./ci.ps1                            # Windows 用の CI 一式
 ./build.ps1 -Package                # 単独で起動できる dist/sc-snes.exe
 ./packaging/Test-Standalone.ps1      # Java のない PATH で起動と終了を確認
@@ -97,6 +97,7 @@ sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設�
 | [gilyon/snes-tests v1.4](https://github.com/gilyon/snes-tests/releases/tag/v1.4) | 65C816 full 1,610 件、basic 1,107 件、SPC700 1,368 件が各 ROM の最終番号で Success。basic は full と重複。クロック精度の試験は含まない |
 | GothicVania v1.0.0 | タイトルから Start でプレイ画面に進み、PCM 出力あり |
 | Space Rescue Squad Game Jam Demo v1.1 | ZIP から直接起動し、ステージで移動・ジャンプ入力。PCM 出力あり |
+| [NESER](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) | 41 本で HDMA による解像度切替、色演算・輝度、Mode 7、スプライト、タイル単位のスクロールを検査。スクロールは起動状態とテスト側で BG3VOFS を 0 に設定した状態を比較 |
 | [SNES_stuff](https://github.com/bbbradsmith/SNES_stuff) | ctrltest_simple の B / A 入力表示、dizworld の Mode 7、twoship の表示、noise31 の PCM を確認 |
 | USB 入力 | SDL 仮想パッド 2 台で軸・ハット・ボタン・割り当て変更・切断、8 台でマルチタップ 2 台分のシリアル読み取りを検証。Logicool Cordless RumblePad 2 の実機で SNES の全 12 入力を検出。複数同時押しを含む JOY1 の読出しを確認 |
 | [PeterLemon/SNES](https://github.com/PeterLemon/SNES/tree/master/CHIP/GSU) | 31 本で PASS 表示を検出、9 本でピクセル・直線・多角形を検査 |

@@ -875,14 +875,19 @@ class HardwareSuite extends munit.FunSuite:
         hash = 31*hash+word
         hash = 31*hash+word
       assertEquals(hash,2130036334)
-    var distance = 1
-    for n <- -32768 until 32768 do
-      d.writeHost(port,0x28)
-      put(n)
-      put(n*83)
-      put(n*7)
-      distance = 31*distance+word
-    assertEquals(distance,-586759842)
+    val dsp = d.asInstanceOf[Dsp1]
+    assert(!dsp.legacyDistance)
+    // Pre-1B odd-bin correction from bsnes DSP1_VERSION < 0x0102.
+    for (legacy,expected) <- Seq(false -> -586759842,true -> -938599912,false -> -586759842) do
+      dsp.legacyDistance = legacy
+      var distance = 1
+      for n <- -32768 until 32768 do
+        d.writeHost(port,0x28)
+        put(n)
+        put(n*83)
+        put(n*7)
+        distance = 31*distance+word
+      assertEquals(distance,expected)
   }
 
   test("DSP-1 camera clipping, raster and targeting share fixed-point screen geometry") {

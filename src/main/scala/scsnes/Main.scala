@@ -274,7 +274,7 @@ class Player extends Application:
         return
       save()
       cart.restore(saves)
-      val machine = new Machine(cart)
+      val machine = configuredMachine(cart)
       current.foreach(_.closeReceiver())
       current = Some(machine)
       snapshot = cart.ram.clone()
@@ -325,8 +325,15 @@ class Player extends Application:
     refresh()
     view.requestFocus()
 
+  private def configuredMachine(cart: Cartridge): Machine =
+    val machine = new Machine(cart)
+    machine.expansion match
+      case d: Dsp1 => d.legacyDistance = pref.getBoolean("dsp1Old."+cart.id,false)
+      case _ => ()
+    machine
+
   private def reset(): Unit = current.foreach { old =>
-    val machine = new Machine(old.cart)
+    val machine = configuredMachine(old.cart)
     old.closeReceiver()
     current = Some(machine)
     startGame()
@@ -342,6 +349,7 @@ class Player extends Application:
       paint()
       audio.foreach(_.flush())
       stage.setFullScreen(false)
+      buildMenus()
       refresh()
     catch case NonFatal(e) => problem(tr("セーブに失敗したよ","Save failed"),e)
 
@@ -403,6 +411,18 @@ class Player extends Application:
       pref.putBoolean("autoPause",autoPause)
     }
     game.getItems.addAll(pauseItem,resetItem,sound,focus)
+    current.foreach { m =>
+      m.expansion match
+        case d: Dsp1 =>
+          val legacy = new CheckMenuItem(tr("DSP-1 / 1A の距離計算","DSP-1 / 1A distance calculation"))
+          legacy.setSelected(d.legacyDistance)
+          legacy.setOnAction { _ =>
+            d.legacyDistance = legacy.isSelected
+            pref.putBoolean("dsp1Old."+m.cart.id,d.legacyDistance)
+          }
+          game.getItems.add(legacy)
+        case _ => ()
+    }
     val screen = new Menu(tr("表示","View"))
     val pixel = new CheckMenuItem(tr("正方形ピクセル","Square pixels"))
     pixel.setSelected(square)

@@ -4,6 +4,7 @@ package scsnes
   * Words on the serial data port are little endian, angles wrap at 65536.
   * Camera geometry uses signed Q15 products and normalized exponents. */
 final class Dsp1(cart: Cartridge) extends Expansion:
+  var legacyDistance = false
   private val in = new Array[Int](7)
   private val out = new Array[Int](4)
   private var command = -1
@@ -186,7 +187,9 @@ final class Dsp1(cart: Cartridge) extends Expansion:
     def sample(index: Int): Int = if index < 16 then seeds(112+index) else roots(index-16)
     val base = sample(bin)
     val delta = sample(bin+1)-base
-    (base + ((delta*(fraction & 511)) >> 9)) >> (shift/2)
+    // DSP-1 and DSP-1A displace odd interpolation intervals by one step.
+    val correction = if legacyDistance && (bin & 1) != 0 then delta else 0
+    (base + ((delta*(fraction & 511)) >> 9) - correction) >> (shift/2)
 
   private val origin = new Array[Int](3)
   private val normal = new Array[Int](3)

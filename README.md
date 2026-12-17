@@ -137,7 +137,7 @@ sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設�
 | [OpenSNES v0.56.0](https://github.com/k0b3n4irb/opensnes/releases/tag/v0.56.0) | Super FX 2 本、SA-1 1 本、DSP-1 1 本で描画と画面変化を検査 |
 | ロマンシング サ・ガ3（手元の日本語 ROM） | ユリアンで開始、シノンの森での戦闘・移動・メニュー操作、ゲーム内セーブと再起動後のロードを確認。[公開セーブ](https://fantasyanime.com/saga/rs3saves.htm)を別に使用したハリードのテストでは、アビスでビューネイ本体を撃破してマップへ復帰。シノンからアビスまでの連続プレイは未確認。ROM とセーブは配布・自動ダウンロードの対象外 |
 
-GitHub Actions は push、pull request、手動起動で Windows x64 と JDK 25 を使って `ci.ps1` を実行する。すべての公開 ROM は SHA-256 を検査する。市販 ROM は不要。`-HardwareTests` はマウス両ポート、シリアル入力と自動読み取り、色演算や高解像度などの描画、IPL 転送、ノイズ音声を検査する。乗除算の全組合せのうち最初の 200 フレームだけを実行する。JavaFX のメニュー表示、言語変更、一時停止、コントローラ設定を確認し、配布版は Java が PATH にない状態で起動・終了させる。
+GitHub Actions は push、pull request、手動起動で Windows x64 と JDK 25 を使って `ci.ps1` を実行する。すべての公開 ROM は SHA-256 を検査する。市販 ROM は不要。`-HardwareTests` はマウス両ポート、シリアル入力と自動読み取り、色演算や高解像度などの描画、IPL 転送、ノイズ音声を検査する。16 ビット乗除算はそれぞれ 14 × 65,536 通りを公開 ROM 内の参照計算と照合する。JavaFX のメニュー表示、言語変更、一時停止、コントローラ設定を確認し、配布版は Java が PATH にない状態で起動・終了させる。
 
 `-RomTests` は最初の 3 行を自動検査する。ゲームの画面 CRC はこの実装で目視したフレームの回帰検出用。実機との差やエンディングまでの動作は判定しない。個別 ROM は `sbt "Test / runMain scsnes.Probe 90 game.sfc"` で最終画面を target に書き出せる。
 

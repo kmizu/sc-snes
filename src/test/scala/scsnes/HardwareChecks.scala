@@ -140,12 +140,19 @@ object HardwareChecks:
 
     for name <- Seq("multest_mul16","multest_div16") do
       val m = load(name)
-      step(m,100)
-      def progress = (m.wram(19) & 255) | ((m.wram(20) & 255) << 8)
-      val before = progress
-      step(m,100)
-      require(before > 0 && progress > before,name)
-      println(s"$name progressed to $progress (bounded run)")
+      // multest.s advances test_count only after all 65536 values of B
+      // agree with its software reference. A advances by 5081 modulo
+      // 65536, so batch 14 is the first to use a wrapped value of A.
+      def word(at: Int) = (m.wram(at) & 255) | ((m.wram(at+1) & 255) << 8)
+      val batches = 14
+      for batch <- 1 to batches do
+        var frames = 0
+        while word(11) == batch-1 && frames < 1200 && !m.cpu.stopped do
+          m.frame(false)
+          frames += 1
+        require(word(11) == batch && word(15) == ((5081*batch) & 65535) && !m.cpu.stopped,
+          s"$name batch $batch: completed=${word(11)} A=${word(15)} B=${word(19)} frames=$frames")
+      println(s"$name ${batches*65536} comparisons passed ($batches batches, bounded run)")
     val ipl = load("iplfast")
     step(ipl,180)
     require(ipl.wram(4) > ipl.wram(6) && ipl.wram(6) > 0,"Expected accelerated upload to finish faster")

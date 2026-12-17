@@ -1,6 +1,6 @@
 package scsnes
 
-/** ARM-state interpreter for the ST018. Implements the 32-bit modes of ARMv3.
+/** ARM-state interpreter for the ST018. ARMv3 with 32-bit exception handling.
   * PC is kept at the next fetch address outside step, not at the value read
   * by a running instruction (+8, or +12 in the extra shifter cycle).
   */
@@ -36,10 +36,10 @@ private[scsnes] abstract class ArmV3:
     fiqLine = false
 
   private def modeIndex(m: Int): Int = (m & 31) match
-    case 0x10 => 0
-    case 0x11 => 1
-    case 0x12 => 2
-    case 0x13 => 3
+    case 0 | 0x10 => 0
+    case 1 | 0x11 => 1
+    case 2 | 0x12 => 2
+    case 3 | 0x13 => 3
     case 0x17 => 4
     case 0x1b => 5
     case _ => -1
@@ -55,15 +55,32 @@ private[scsnes] abstract class ArmV3:
       bank = next
     psr = if next >= 0 then value else (value & ~31) | (psr & 31)
 
+  // ARMv3 PROG32: 26-bit modes share the low four register banks with
+  // their 32-bit counterparts. Rn is an address, Rm includes NZCVIF and mode.
+  private def legacy = (psr & 16) == 0
+  private def pcPart(value: Int): Int = value & (if legacy then 0x03fffffc else ~3)
+  private def packedPc(value: Int): Int =
+    if legacy then pcPart(value) | (psr & 0xf0000003) | ((psr & 0xc0) << 20)
+    else value
+  private def restorePacked(value: Int): Unit =
+    val control = if bank == 0 then psr & 0xc3 else (value & 3) | ((value >>> 20) & 0xc0)
+    setPsr((value & 0xf0000000) | control)
+  private def vectorAbort(address: Int): Boolean =
+    if legacy && (address >>> 5) == 0 then
+      exception(0x17,16)
+      regs(14) = pc8
+      true
+    else false
+
   private def branch(to: Int): Unit =
     refill = true
-    regs(15) = to & ~3
+    regs(15) = pcPart(to)
     cost += 2
   private def exception(mode: Int,vector: Int): Unit =
     val old = psr
     setPsr((psr & ~31) | mode | 0x80)
     saved(bank) = old
-    regs(14) = pc8-4
+    regs(14) = (pc8-4) & (if (old & 16) == 0 then 0x03fffffc else ~3)
     branch(vector)
   private def reg(i: Int): Int = if i == 15 then pc8 else regs(i)
   private def put(i: Int,v: Int): Unit =
@@ -93,7 +110,7 @@ private[scsnes] abstract class ArmV3:
       return out
     val rs = (op & 16) != 0
     val rm = op & 15
-    val x = if rs && rm == 15 then pc8+4 else reg(rm)
+    val x = if rm == 15 then packedPc(if rs then pc8+4 else pc8) else reg(rm)
     val kind = (op >> 5)&3
     var n = (op >> 7)&31
     if rs then
@@ -135,9 +152,10 @@ private[scsnes] abstract class ArmV3:
         if spsr && bank != 0 then saved(bank) = (saved(bank) & ~mask) | (value & mask)
         else setPsr((psr & ~mask) | (value & mask))
       return
-    val a = if rn == 15 && (op & 0x2000010) == 16 then pc8+4 else reg(rn)
+    val a = if rn == 15 && (op & 0x2000010) == 16 then pcPart(pc8+4) else reg(rn)
     val b = shifter(op)
-    val flags = set && (rd != 15 || test)
+    val packedWrite = legacy && set && rd == 15
+    val flags = set && !packedWrite && (rd != 15 || test)
     def add(x: Int,y: Int,c: Int): Int =
       val sum = (x & 0xffffffffL) + (y & 0xffffffffL) + c
       val out = sum.toInt
@@ -161,8 +179,9 @@ private[scsnes] abstract class ArmV3:
     if flags then
       nz(result)
       psr = (psr & ~C) | shiftCarry
+    if packedWrite then restorePacked(result)
     if !test then
-      if rd == 15 && set && bank != 0 then setPsr(saved(bank))
+      if !packedWrite && rd == 15 && set && bank != 0 then setPsr(saved(bank))
       put(rd,result)
 
   private def single(op: Int,rn: Int,rd: Int): Unit =
@@ -173,12 +192,13 @@ private[scsnes] abstract class ArmV3:
     val offset = if (op & 0x2000000) == 0 then op & 4095 else shifter(op & ~0x2000000)
     val next = if (op & 0x800000) != 0 then base+offset else base-offset
     val address = if pre then next else base
+    if vectorAbort(address) then return
     if read then
       val data = load(address,byte)
       put(rd,if byte then data & 255 else Integer.rotateRight(data,8*(address & 3)))
       cost += 2
     else
-      store(address,if rd == 15 then pc8+4 else regs(rd),byte)
+      store(address,if rd == 15 then packedPc(pc8+4) else regs(rd),byte)
       cost += 1
     if (!pre || (op & 0x200000) != 0) && (!read || rn != rd) then put(rn,next)
 
@@ -196,6 +216,8 @@ private[scsnes] abstract class ArmV3:
     val initial = reg(rn)
     val end = if up then initial+size else initial-size
     var addr = (if up then initial else end) + (if pre == up then 4 else 0)
+    if legacy && (0 until Integer.bitCount(list)).exists(i => vectorAbort(addr+i*4)) then return
+    var loadedPc = 0
     var first = true
     val update = writeBack && (!read || (list & (1 << rn)) == 0)
     while list != 0 do
@@ -203,11 +225,12 @@ private[scsnes] abstract class ArmV3:
       val alternate = user && i < 15 && (i >= 13 || (i >= 8 && bank == 1))
       if read then
         val value = load(addr & ~3,false)
+        if i == 15 then loadedPc = value
         if alternate then banks(0)(i-8) = value else put(i,value)
       else
         val value =
           if alternate then banks(0)(i-8)
-          else if i == 15 then pc8+4
+          else if i == 15 then packedPc(pc8+4)
           else if i == rn && update && !first then end
           else regs(i)
         store(addr & ~3,value,false)
@@ -217,11 +240,15 @@ private[scsnes] abstract class ArmV3:
       list &= list-1
     if update then put(rn,end)
     if read then cost += 1
-    if restore && bank != 0 then setPsr(saved(bank))
+    if restore then
+      if legacy then restorePacked(loadedPc)
+      else if bank != 0 then
+        setPsr(saved(bank))
+        regs(15) = pcPart(regs(15))
 
   private[scsnes] def stepArm(): Int =
     val address = regs(15)
-    pc8 = address+8
+    pc8 = pcPart(address+8)
     cost = 1
     // Both interrupt modes save the unexecuted instruction address + 4.
     if fiqLine && (psr & 64) == 0 then
@@ -235,12 +262,12 @@ private[scsnes] abstract class ArmV3:
     // already in the pipeline. Only a PC write discards those words.
     if refill then
       decode = load(address,false)
-      fetched = load(address+4,false)
+      fetched = load(pcPart(address+4),false)
       refill = false
     val op = decode
     decode = fetched
     fetched = load(pc8,false)
-    regs(15) = address+4
+    regs(15) = pcPart(address+4)
     if passes(op >>> 28) then
       val rn = (op >> 16)&15
       val rd = (op >> 12)&15
@@ -255,6 +282,7 @@ private[scsnes] abstract class ArmV3:
         case 0 if (op & 0x0fb00ff0) == 0x01000090 =>
           val byte = (op & 0x400000) != 0
           val addr = reg(rn)
+          if vectorAbort(addr) then return cost
           val old = load(addr,byte)
           store(addr,reg(op&15),byte)
           put(rd,if byte then old & 255 else Integer.rotateRight(old,8*(addr & 3)))
@@ -265,7 +293,7 @@ private[scsnes] abstract class ArmV3:
         case 2 | 3 => single(op,rn,rd)
         case 4 => block(op,rn)
         case 5 =>
-          if (op & 0x1000000) != 0 then regs(14) = pc8-4
+          if (op & 0x1000000) != 0 then regs(14) = packedPc(pc8-4)
           branch(pc8+((op << 8) >> 6))
         case 7 if (op & 0x1000000) != 0 => exception(0x13,8)
         case _ => exception(0x1b,4)

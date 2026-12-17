@@ -64,6 +64,73 @@ class St018Suite extends munit.FunSuite:
     assertEquals(core.words(127),16)
   }
 
+  test("26-bit R15 distinguishes address operands, packed status, BL and MOVS return") {
+    val c = new Core(0xe321f0c3,0xe1a0000f,0xe28f1000,0xeb000000,0xe3a02055,0xe1b0f00e)
+    c.run(4)
+    assertEquals(c.register(0),0x0c00000f)
+    assertEquals(c.register(1),16)
+    assertEquals(c.register(14),0x0c000013)
+    c.run(2)
+    assertEquals(c.register(2),85)
+    assertEquals(c.statusWord,0xc3)
+  }
+
+  test("TEQP changes 26-bit banks but user mode may only change flags") {
+    val c = new Core(0xe3a0d077,0xe321f003,0xe33ff002,0xe3a0d044,0xe33ff003,
+      0xe33ff000,0xe33ff103)
+    c.run(3)
+    assertEquals(c.statusWord,2)
+    c.run(2)
+    assertEquals(c.register(13),0x77)
+    c.run(2)
+    assertEquals(c.statusWord,0xc0000000)
+  }
+
+  test("26-bit SWI uses a 32-bit handler and restores the original status") {
+    val c = new Core(0xea000002,0,0xe14f2000,0xe1b0f00e,0xe321f0c0,0xef000000,0xe1a0000f)
+    c.run(3)
+    assertEquals(c.statusWord,0xd3)
+    assertEquals(c.register(14),24)
+    c.run(3)
+    assertEquals(c.register(2),0xc0)
+    assertEquals(c.register(0),0x0c000020)
+  }
+
+  test("26-bit STM packs status and LDM with caret restores it from the same transfer") {
+    val c = new Core(0xe321f0c3,0xe3a01080,0xe8818000,0xe33ff002,0xe8d18000,0xe3a02044)
+    c.run(3)
+    assertEquals(c.words(32),0x0c000017)
+    c.run(1)
+    assertEquals(c.statusWord,2)
+    c.run(1)
+    assertEquals(c.statusWord,0xc3)
+    assertEquals(c.register(15),20)
+    c.run(1)
+    assertEquals(c.register(2),68)
+  }
+
+  test("26-bit IRQ saves a plain address and returns to packed user state") {
+    val c = new Core(0xe321f040,0xe1a0000f,0,0,0,0,0xe25ef004)
+    c.run(1)
+    c.irqLine = true
+    c.run(1)
+    assertEquals(c.register(14),8)
+    assertEquals(c.statusWord,0xd2)
+    c.irqLine = false
+    c.run(2)
+    assertEquals(c.register(0),0x0400000c)
+    assertEquals(c.statusWord,0x40)
+  }
+
+  test("26-bit vector writes abort before changing the vector table") {
+    val c = new Core(0xe321f003,0xe5800008,0x11223344)
+    c.run(2)
+    assertEquals(c.words(2),0x11223344)
+    assertEquals(c.statusWord,0x97)
+    assertEquals(c.register(14),12)
+    assertEquals(c.register(15),16)
+  }
+
   test("FIQ preempts IRQ, banks r8, and both return to the interrupted instruction") {
     val c = new Core(0xe3a08017,0xe321f013,0xe3a00042,0xeafffffe,0,0,
       0xe25ef004,0xe3a08055,0xe25ef004)

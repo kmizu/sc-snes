@@ -9,6 +9,12 @@ import scala.util.control.NonFatal
   * The BIOS can drain several status bytes before reading any payload. */
 private[scsnes] final class BsReceiver(directory: Path,clock: Clock = Clock.systemDefaultZone()):
   private val registers = new Array[Int](6)
+  registers(3) = 0x80
+  private val radio = new SoundLink(directory.resolve("soundlink.wav"))
+  def close(): Unit = radio.close()
+  def mix(dsp: Dsp,start: Int): Unit =
+    radio.mix(dsp.pcm,start,dsp.samples,(registers(3) & 128) != 0)
+
   private val streams = Array.fill(2)(new Stream)
   private val second = 21477272
   private val interval = second/600  // estimated frame spacing, not a measured RF rate
@@ -107,7 +113,8 @@ private[scsnes] final class BsReceiver(directory: Path,clock: Clock = Clock.syst
     val i = port-0x2188
     if i < 12 then streams(i/6).read(i%6)
     else port match
-      case 0x2196 => 0
+      case 0x2195 => 0
+      case 0x2196 => 0x10
       case 0x2198 => registers(4) | 128
       case 0x2199 => registers(5) & 127
       case _ => registers(i-12)

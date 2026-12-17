@@ -253,6 +253,7 @@ class Player extends Application:
       save()
       cart.restore(saves)
       val machine = new Machine(cart)
+      current.foreach(_.closeReceiver())
       current = Some(machine)
       snapshot = cart.ram.clone()
       path = Some(file.toAbsolutePath)
@@ -303,12 +304,15 @@ class Player extends Application:
     view.requestFocus()
 
   private def reset(): Unit = current.foreach { old =>
-    current = Some(new Machine(old.cart))
+    val machine = new Machine(old.cart)
+    old.closeReceiver()
+    current = Some(machine)
     startGame()
   }
   private def unload(): Unit =
     try
       save()
+      current.foreach(_.closeReceiver())
       current = None
       path = None
       slotB = None
@@ -623,5 +627,6 @@ class Player extends Application:
     try save()
     catch case NonFatal(e) => problem(tr("セーブに失敗したよ","Save failed"),e)
     finally
+      current.foreach(_.closeReceiver())
       usb.foreach(_.close())
       audio.foreach(_.close())

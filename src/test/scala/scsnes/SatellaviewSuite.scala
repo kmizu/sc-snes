@@ -15,6 +15,51 @@ class SatellaviewSuite extends munit.FunSuite:
         paths.sorted(java.util.Comparator.reverseOrder()).forEach(p => Files.delete(p))
       }
 
+  test("SoundLink advances muted, clips stereo independently, drains at EOF and resets with the receiver"):
+    temp { root =>
+      import javax.sound.sampled.*
+      val dir = Files.createDirectory(root.resolve("satellaview"))
+      val bytes = java.nio.ByteBuffer.allocate(9000*4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+      for i <- 0 until 9000 do bytes.putShort(i.toShort).putShort((-i).toShort)
+      val format = new AudioFormat(32000f,16,2,true,false)
+      Using.resource(new AudioInputStream(new java.io.ByteArrayInputStream(bytes.array()),format,9000)) { in =>
+        AudioSystem.write(in,AudioFileFormat.Type.WAVE,dir.resolve("soundlink.wav").toFile)
+      }
+      val receiver = new BsReceiver(dir)
+      val d = new Dsp(new Array[Int](65536))
+      val pcm = java.nio.ByteBuffer.wrap(d.pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+      try
+        assertEquals(receiver.read(0x2197),128)
+        receiver.write(0x2195,255)
+        assertEquals(receiver.read(0x2195),0)
+        assertEquals(receiver.read(0x2196),16)
+        d.samples = 500
+        for _ <- 1 to 17 do receiver.mix(d,0)
+        assertEquals(pcm.getInt(0),0)
+        receiver.write(0x2197,0x41)
+        pcm.putShort(4,30000.toShort).putShort(6,(-30000).toShort)
+        receiver.mix(d,0)
+        assertEquals(pcm.getShort(0).toInt,8500)
+        assertEquals(pcm.getShort(2).toInt,-8500)
+        assertEquals(pcm.getShort(4).toInt,32767)
+        assertEquals(pcm.getShort(6).toInt,-32768)
+        receiver.mix(d,0)
+        assertEquals(pcm.getShort(0).toInt,8500)
+      finally receiver.close()
+
+      val path = Files.write(root.resolve("test.bs"),pack())
+      Files.write(root.resolve("BS-X.bin"),bios)
+      val m = new Machine(Cartridge.load(path,root))
+      try
+        assertEquals(m.read(0x2197),128)
+        m.write(0x2197,0)
+        m.frame(false)
+        val output = java.nio.ByteBuffer.wrap(m.apu.dsp.pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(output.getShort(400).toInt,100)
+        assertEquals(output.getShort(402).toInt,-100)
+      finally m.closeReceiver()
+    }
+
   private def code(bytes: Array[Byte],at: Int,data: Int*): Unit =
     data.iterator.map(_.toByte).copyToArray(bytes,at)
   private def bios: Array[Byte] =

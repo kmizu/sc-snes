@@ -21,7 +21,10 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
   def connectReceiver(enabled: Boolean): Unit =
     if enabled || bs != null then
       if receiver == null then receiver = new BsReceiver(cart.channels,receiverClock)
-    else receiver = null
+    else closeReceiver()
+  def closeReceiver(): Unit =
+    if receiver != null then receiver.close()
+    receiver = null
   connectReceiver(false)
   val expansion: Expansion =
     if cart.gb.nonEmpty then new SuperGameBoy(cart.gb.get,cart.pal,apu,wram)
@@ -262,7 +265,9 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     case 0x2181 => waddr = (waddr & 0x1ff00) | v
     case 0x2182 => waddr = (waddr & 0x100ff) | (v << 8)
     case 0x2183 => waddr = (waddr & 65535) | ((v & 1) << 16)
-    case r if r >= 0x2188 && r <= 0x2199 && receiver != null => receiver.write(r,v)
+    case r if r >= 0x2188 && r <= 0x2199 && receiver != null =>
+      if r == 0x2197 then syncAudioPort()
+      receiver.write(r,v)
     case 0x2801 => cart.rtc.foreach(_.write(v))
     case 0x4016 =>
       syncJoy()
@@ -508,6 +513,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       while sample < apu.dsp.samples do
         sgb.gb.sound.mix(apu.dsp.pcm,sample*4)
         sample += 1
+    if receiver != null then receiver.mix(apu.dsp,start)
 
 
   private var sliceStart = 0

@@ -457,6 +457,63 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(s.read(0x230c),0x32)
   }
 
+  test("SA-1 ROM DMA advances on host bus cycles and waits for shared RAM") {
+    for external <- Seq(false,true) do
+      val m = board(0x23,0x35)
+      val s = m.expansion.asInstanceOf[Sa1]
+      m.write(0x2200,64)
+      val dest = if external then 0x400000 else 0x3000
+      val cost = if external then 4 else 2
+      m.read(dest)
+      s.write(0x2230,if external then 0xc4 else 0xc0)
+      s.write(0x2233,0x80)
+      s.write(0x2238,3)
+      s.write(if external then 0x2237 else 0x2236,0)
+      s.run(cost)
+      assertEquals(s.read(dest),0)
+      s.run(4)
+      assertEquals(s.read(dest),0x78)
+      assertEquals(s.read(dest+1),0)
+      m.read(0x7e0000)
+      assertEquals(s.read(dest+1),0x18)
+      assertEquals(s.read(dest+2),0xfb)
+      assertEquals(s.read(0x2301) & 32,32)
+  }
+
+  test("SA-1 normal DMA exposes each byte on its own clock and signals only at completion") {
+    val m = board(0x23,0x35)
+    val s = m.expansion.asInstanceOf[Sa1]
+    m.write(0x2200,64)
+    s.write(0x2227,128)
+    s.write(0x400000,0x55)
+    s.write(0x400001,0xaa)
+    s.write(0x2230,0xc1)
+    s.write(0x2238,2)
+    s.write(0x2236,0)
+    s.run(3)
+    assertEquals(s.read(0),0)
+    s.run(1)
+    assertEquals(s.read(0),0x55)
+    s.run(3)
+    assertEquals(s.read(1),0)
+    assertEquals(s.read(0x2301) & 32,0)
+    s.run(1)
+    assertEquals(s.read(1),0xaa)
+    assertEquals(s.read(0x2301) & 32,32)
+    s.write(0x220b,32)
+    s.write(0x2230,0xc6)
+    s.write(0x2232,0)
+    s.write(0x2235,4)
+    s.write(0x2238,2)
+    s.write(0x2237,0x40)
+    s.run(4)
+    assertEquals(s.read(0x400004),0x55)
+    s.write(0x2230,0)
+    s.run(32)
+    assertEquals(s.read(0x2301) & 32,0)
+    assertEquals(s.read(0x400005),0)
+  }
+
   test("SA-1 signed arithmetic, packed pixels, DMA and bitstream") {
     val m = board(0x23,0x35)
     val s = m.expansion.asInstanceOf[Sa1]
@@ -471,8 +528,10 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(0x400000),0x21)
     s.write(0x223f,128)
     assertEquals(s.read(0x600002),2)
+    m.write(0x2200,64)
     set(0x2238,2,0)
     set(0x2230,0x81,0,0,0,0x40,0,0)
+    s.run(24)
     assertEquals(m.read(0x3001),0x43)
     assertEquals(s.read(0x2301) & 32,32)
     set(0x2258,0x84,0,0,0)

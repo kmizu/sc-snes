@@ -43,7 +43,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     else if cart.dsp1 then new Dsp1(cart)
     else null
   // Port handshakes can complete between consecutive CPU bus accesses.
-  private val clockPorts = cart.armFirmware.nonEmpty || cart.spc7110 || cart.necFirmware.nonEmpty
+  private val clockPorts = cart.sa1 || cart.armFirmware.nonEmpty || cart.spc7110 || cart.necFirmware.nonEmpty
   val lines = if cart.pal then 312 else 262
   val clock = if cart.pal then 21281370 else 21477272
   private var fieldClocks = 1364 * lines
@@ -79,6 +79,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
   private def refresh(at: Int): Unit =
     if at >= refreshAt then
       waitClocks += 40
+      if cart.sa1 then expansion.run(40)
       refreshAt = Int.MaxValue
   private def poll(at: Int): Unit =
     events.advance(lineStart+at)

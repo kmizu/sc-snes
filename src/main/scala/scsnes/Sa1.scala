@@ -161,6 +161,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     reg(i) = value
     i match
       case 0 =>
+        if (value & 32) != 0 then dmaLeft = 0
         if (prior & 32) > (value & 32) then
           cpu.reset()
           budget = 0
@@ -175,6 +176,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
       case 48 =>
         if value < 128 then
           converting = false
+          dmaLeft = 0
           row = 0
       case 49 => if value >= 128 then converting = false
       case 54 | 55 =>
@@ -209,22 +211,37 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
         accumulator = sum & 0xffffffffffL
     reg(83) = 0; reg(84) = 0
 
+  private var dmaLeft, dmaSource, dmaDest, dmaRoute, dmaWait = 0
   private def dma(): Unit =
-    val src = address(50)
-    val dest = address(53)
-    val count = word(56)
-    val kind = reg(48) & 3
-    var i = 0
-    while i < count do
-      val data = kind match
-        case 0 => readRom((src+i) & 0xffffff)
-        case 1 => bwRead(src+i)
-        case _ => iram((src+i) & 2047)
-      if (reg(48) & 4) == 0 then iram((dest+i) & 2047) = data
-      else if bw.nonEmpty then bw((dest+i) & (bw.length-1)) = data.toByte
-      i += 1
-    budget -= count*(if kind == 1 || (reg(48) & 4) != 0 then 4 else 2)
-    flags |= 32
+    dmaRoute = reg(48) & 7
+    dmaSource = address(50)
+    dmaDest = address(53)
+    dmaLeft = word(56)
+    dmaWait = 0
+    if dmaLeft == 0 then flags |= 32
+
+  private def transferByte(elapsed: Int): Unit =
+    if dmaWait == 0 then
+      val internal = iramBusy > elapsed
+      val external = bwBusy > elapsed
+      dmaWait = dmaRoute match
+        case 0 => if internal then 6 else if romBusy > elapsed then 4 else 2
+        case 4 => if external then 8 else 4
+        case _ => if external then 8 else if internal then 6 else 4
+    val used = math.min(dmaWait,budget)
+    budget -= used
+    dmaWait -= used
+    if dmaWait == 0 then
+      dmaRoute match
+        case 0 => iram(dmaDest & 2047) = readRom(dmaSource)
+        case 1 => iram(dmaDest & 2047) = bwRead(dmaSource)
+        case 4 if bw.nonEmpty => bw(dmaDest & (bw.length-1)) = readRom(dmaSource).toByte
+        case 6 if bw.nonEmpty => bw(dmaDest & (bw.length-1)) = iram(dmaSource & 2047).toByte
+        case _ => ()
+      dmaSource = (dmaSource+1) & 0xffffff
+      dmaDest = (dmaDest+1) & 0xffffff
+      dmaLeft -= 1
+      if dmaLeft == 0 then flags |= 32
 
   private def depth = 8 >> math.min(2,reg(49) & 3)
   // Type 1: a tile boundary refills I-RAM. Later reads use the staged planes.
@@ -306,19 +323,23 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
   private def execute(clocks: Int): Unit =
     if (reg(0) & 32) != 0 then return
     timer(clocks)
-    if (reg(0) & 64) != 0 then return
     budget += clocks
     while budget > 0 do
-      if enabled(16) && !nmiSent then
-        cpu.nmi = true
-        nmiSent = true
-      cpu.irq = enabled(224)
-      if cpu.stopped || (cpu.waiting && !cpu.nmi && !cpu.irq) then budget = 0
-      else
-        stalls = 0
-        val before = cpu.pc
-        val inRom = cpu.pb >= 0xc00000 || ((cpu.pb & 0x400000) == 0 && before >= 32768)
-        val cycles = cpu.step()
-        // Non-sequential ROM fetches discard the second prefetched byte.
-        if inRom && romBusy == 0 && ((cpu.pc-before) & 65535) > 4 then stalls += 2
-        budget -= cycles*2 + stalls
+      if dmaLeft > 0 then transferByte(clocks-budget)
+      else if (reg(0) & 64) != 0 then budget = 0
+      else stepCpu()
+
+  private def stepCpu(): Unit =
+    if enabled(16) && !nmiSent then
+      cpu.nmi = true
+      nmiSent = true
+    cpu.irq = enabled(224)
+    if cpu.stopped || (cpu.waiting && !cpu.nmi && !cpu.irq) then budget = 0
+    else
+      stalls = 0
+      val before = cpu.pc
+      val inRom = cpu.pb >= 0xc00000 || ((cpu.pb & 0x400000) == 0 && before >= 32768)
+      val cycles = cpu.step()
+      // Non-sequential ROM fetches discard the second prefetched byte.
+      if inRom && romBusy == 0 && ((cpu.pc-before) & 65535) > 4 then stalls += 2
+      budget -= cycles*2 + stalls

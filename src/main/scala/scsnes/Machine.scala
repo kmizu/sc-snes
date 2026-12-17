@@ -41,6 +41,17 @@ final class Machine(val cart: Cartridge) extends Bus:
   private var aluCycles, aluShift, busCycles = 0
   private var dividing = false
   private var inDma = false
+  private var hRequest = Int.MaxValue
+  private var rendered, video = false
+  private def finishLine(): Unit =
+    if !rendered && line > 0 && !vblank then
+      ppu.draw(line-1,video)
+      rendered = true
+  private var pendingH, setupH = false
+  private var dmaOffset, dmaMask, dmaIndex, dmaTime = 0
+  private var dmaChannel = -1
+  private var running, dmaStarted, resume = false
+  private def dmaPhase(at: Int) = (fieldPhase-2+lineStart+at)&7
   private val events = new Interrupts
   private var lineLength = 1364
   private var frameLines = lines
@@ -48,7 +59,7 @@ final class Machine(val cart: Cartridge) extends Bus:
   private var lastCycle, checked = 0
   private var polledIrq, polledNmi = false
   private var lockAt = -1
-  private def cycleTime = elapsed+waitClocks+(if inDma then 0 else busCycles*6)
+  private def cycleTime = elapsed+waitClocks+(if inDma then dmaOffset else busCycles*6)
   private def readTime = cycleTime-(if inDma then 0 else 4)
   private def refresh(at: Int): Unit =
     if at >= refreshAt then
@@ -79,7 +90,7 @@ final class Machine(val cart: Cartridge) extends Bus:
   private def hdot(at: Int) = Ppu.dot(horizontalClock(at),shortLine && at < lineLength)
   private var lineStart = 0
   private def syncJoy(): Unit =
-    joy.advance(lineStart+elapsed+waitClocks+(if inDma then 0 else busCycles*6))
+    joy.advance(lineStart+cycleTime)
   // The 5A22 shifts one bit per CPU cycle. A read sees the value before
   // that cycle's shift, so software can observe a partial product or quotient.
   private def mathCycle(): Unit =
@@ -96,8 +107,34 @@ final class Machine(val cart: Cartridge) extends Bus:
       aluShift <<= 1
     aluCycles -= 1
 
+  // HDMA waits for the current CPU cycle and one more before taking
+  // ownership of the bus. On return the CPU resumes on a cycle boundary.
+  private def completedH(): Unit =
+    if setupH then
+      setupH = false
+      hRequest = 1104
+      pendingH = false
+    else hRequest = Int.MaxValue
+
+  private def arbitrate(speed: Int): Unit =
+    if resume then
+      waitClocks += speed-dmaTime%speed
+      resume = false
+    val now = cycleTime
+    refresh(now)
+    if now >= hRequest then
+      if (hdma & io(0x20c)) == 0 then completedH()
+      else if !pendingH then pendingH = true
+      else
+        val before = waitClocks
+        waitClocks += 8-dmaPhase(now)
+        dmaOffset = busCycles*6
+        horizontal(setupH)
+        completedH()
+        waitClocks += speed-(waitClocks-before)%speed
+
   override def idle(): Unit =
-    refresh(cycleTime)
+    arbitrate(6)
     lastCycle = cycleTime
     busCycles += 1
     if aluCycles > 0 then mathCycle()
@@ -105,16 +142,17 @@ final class Machine(val cart: Cartridge) extends Bus:
 
   private def tick(addr: Int): Unit =
     if !inDma then
-      refresh(cycleTime)
+      val speed =
+        if (addr & 0x408000) != 0 then
+          if addr < 0x800000 || (io(0x20d) & 1) == 0 then 8 else 6
+        else if (addr & 0x7e00) == 0x4000 then 12
+        else if (addr & 0x6000) == 0x2000 || (addr & 0x6000) == 0x4000 then 6
+        else 8
+      arbitrate(speed)
       lastCycle = cycleTime
-      val previous = waitClocks
       busCycles += 1
-      if (addr & 0x408000) != 0 then
-        if addr < 0x800000 || (io(0x20d) & 1) == 0 then waitClocks += 2
-      else if (addr & 0x6000) != 0x2000 then
-        waitClocks += (if (addr & 0x7e00) == 0x4000 then 6 else if (addr & 0x6000) == 0x4000 then 0 else 2)
-
-      if clockPorts then expansion.run(6+waitClocks-previous)
+      waitClocks += speed-6
+      if clockPorts then expansion.run(speed)
 
   override def read(addr: Int): Int =
     tick(addr)
@@ -153,7 +191,7 @@ final class Machine(val cart: Cartridge) extends Bus:
 
   private def readIO(reg: Int): Int = reg match
     case 0x2137 if io(0x201) < 128 => busValue
-    case r if r >= 0x2134 && r <= 0x213f => ppu.read(r & 63,hdot(readTime),verticalLine(readTime),busValue)
+    case r if r >= 0x2100 && r <= 0x213f => ppu.read(r & 63,hdot(readTime),verticalLine(readTime),busValue)
     case r if r >= 0x2140 && r <= 0x217f =>
       syncAudioPort()
       apu.output(r & 3)
@@ -228,7 +266,12 @@ final class Machine(val cart: Cartridge) extends Bus:
             dividing = true
             aluCycles = 16
             aluShift = v << 16
-        case 0x420b => if !inDma then dma(v)
+        case 0x420b if !inDma =>
+          dmaMask = v
+          // Direct bus clients have no processor driving the scheduler.
+          if !running then
+            dmaOffset = busCycles*6
+            while dmaMask != 0 do dmaSlot()
         case _ => ()
     case _ => ()
 
@@ -239,43 +282,74 @@ final class Machine(val cart: Cartridge) extends Bus:
     // In particular, a bank-wide copy must not advance VRAM via $2139/3A.
     val lo = source & 65535
     val blocked = (source & 0x400000) == 0 && (
-      (lo & 0xff00) == 0x2100 || (lo & 0xffe0) == 0x4200 || (lo & 0xff80) == 0x4300)
+      (lo & 0xff00) == 0x2100 || (lo & 0xfe00) == 0x4000 || (lo & 0xffe0) == 0x4200 || (lo & 0xff80) == 0x4300)
     // WRAM's sequential port cannot run concurrently with its A-bus pins.
     val wramConflict = port == 0x2180 &&
       ((source >>> 17) == 0x3f || ((source & 0x400000) == 0 && lo < 8192))
+    waitClocks += 4
     if (io(c) & 128) == 0 then
       val data = if blocked then 0 else read(source)
       if !wramConflict then write(port,data)
     else
       val data = if wramConflict then 0 else read(port)
       if !blocked then write(source,data)
-    waitClocks += 8
-  private def dma(mask: Int): Unit =
+    waitClocks += 4
+  private def finishChannel(): Unit =
+    if expansion != null then expansion.finishDma()
+    dmaMask &= ~(1 << dmaChannel)
+    dmaChannel = -1
+
+  private def dmaSlot(): Unit =
     inDma = true
-    var n = 0
-    while n < 8 do
-      // HDMA wins when a pending transfer on that same channel crosses
-      // the next HBlank during a preceding channel's DMA.
-      val preempt = waitClocks + elapsed >= 1096 && (hdma & (1 << n)) != 0
-      if (mask & (1 << n)) != 0 && !preempt then
-        val c = 0x300 + n*16
-        val seq = pattern(io(c) & 7)
-        val inc = if (io(c) & 8) != 0 then 0 else if (io(c) & 16) == 0 then 1 else -1
-        val bank = io(c+4) << 16
-        var a = word(c+2)
-        val count = ((word(c+5)-1) & 65535)+1
-        var i = 0
-        if expansion != null then expansion.startDma(n,bank | a,io(c))
-        while i < count do
-          moveByte(c,bank | a,seq(i & (seq.length-1)))
-          a = (a+inc) & 65535
-          i += 1
-        if expansion != null then expansion.finishDma()
-        put(c+2,a)
-        put(c+5,0)
-        waitClocks += 8
-      n += 1
+    if dmaChannel < 0 then
+      dmaChannel = Integer.numberOfTrailingZeros(dmaMask)
+      val c = 0x300+16*dmaChannel
+      dmaIndex = 0
+      if expansion != null then expansion.startDma(dmaChannel,(io(c+4)<<16) | word(c+2),io(c))
+      waitClocks += 8
+    else
+      val c = 0x300+16*dmaChannel
+      val control = io(c)
+      val seq = pattern(control & 7)
+      val a = word(c+2)
+      moveByte(c,(io(c+4)<<16) | a,seq(dmaIndex & (seq.length-1)))
+      dmaIndex += 1
+      if (control & 8) == 0 then put(c+2,a+(if (control & 16) == 0 then 1 else -1))
+      put(c+5,word(c+5)-1)
+      if word(c+5) == 0 then finishChannel()
     inDma = false
+
+  // A DMA is a sequence of bus slots, not a single instruction. Yield
+  // between slots for refresh, HDMA, scanline rendering and APU work.
+  private def runDma(end: Int): Unit =
+    if !dmaStarted then
+      busCycles = 0
+      cpu.prefetch()
+      elapsed += waitClocks+6
+      dmaTime = 8-dmaPhase(elapsed)+8
+      elapsed += dmaTime
+      waitClocks = 0
+      dmaStarted = true
+      dmaOffset = 0
+    while elapsed < end && dmaMask != 0 do
+      if elapsed >= refreshAt then
+        elapsed += 40
+        refreshAt = Int.MaxValue
+      else
+        if hRequest != Int.MaxValue && elapsed >= hRequest+16 then
+          val active = (hdma & io(0x20c)) != 0
+          horizontal(setupH)
+          completedH()
+          // Returning the bus to a suspended channel costs a slot. This
+          // also covers the HDMA table's terminating (no-data) line.
+          if active && dmaMask != 0 then waitClocks += 8
+        else dmaSlot()
+        dmaTime += waitClocks
+        elapsed += waitClocks
+        waitClocks = 0
+    if dmaMask == 0 then
+      dmaStarted = false
+      resume = true
 
   private def table(c: Int): Int =
     val a = word(c+8)
@@ -283,21 +357,27 @@ final class Machine(val cart: Cartridge) extends Bus:
     waitClocks += 8
     read((io(c+4) << 16) | a)
   private def horizontal(init: Boolean): Unit =
-    if init then hdma = io(0x20c)
-    hdma &= io(0x20c)
-    if hdma == 0 then return
+    val channels = hdma & io(0x20c)
+    if channels == 0 then return
+    if dmaStarted then
+      if dmaChannel >= 0 && (channels & (1 << dmaChannel)) != 0 then finishChannel()
+      dmaMask &= ~channels
     inDma = true
-    waitClocks += 18
+    waitClocks += 8
+    // An instruction can cross both the last active pixel and the HDMA
+    // request before control returns to the scanline scheduler.
+    if !init then finishLine()
+    // Transfer on every active channel before fetching any new descriptors.
     var n = 0
     while n < 8 do
-      if (hdma & (1 << n)) != 0 then
+      if (channels & (1 << n)) != 0 then
         val c = 0x300+n*16
-        val indirect = (io(c) & 64) != 0
         if init then
           put(c+8,word(c+2))
           io(c+10) = 0
         else
           if transfer(n) then
+            val indirect = (io(c) & 64) != 0
             val reg = if indirect then c+5 else c+8
             val bank = io(if indirect then c+7 else c+4) << 16
             val seq = pattern(io(c) & 7)
@@ -307,13 +387,22 @@ final class Machine(val cart: Cartridge) extends Bus:
               moveByte(c,bank | a,seq(i))
               put(reg,a+1)
               i += 1
-          io(c+10) -= 1
+          io(c+10) = (io(c+10)-1)&255
           transfer(n) = (io(c+10) & 128) != 0
+      n += 1
+    n = 0
+    while n < 8 do
+      if (channels & (1 << n)) != 0 then
+        val c = 0x300+n*16
         if (io(c+10) & 127) == 0 then
           io(c+10) = table(c)
-          if io(c+10) == 0 then hdma &= ~(1 << n)
-          else if indirect then put(c+5,table(c) | (table(c) << 8))
-          transfer(n) = true
+          val done = io(c+10) == 0
+          if done then hdma &= ~(1 << n)
+          if (io(c) & 64) != 0 then
+            val low = table(c)
+            if done && (channels >> (n+1)) == 0 then put(c+5,low << 8)
+            else put(c+5,low | (table(c) << 8))
+          transfer(n) = !done
         else waitClocks += 8
       n += 1
     inDma = false
@@ -322,45 +411,52 @@ final class Machine(val cart: Cartridge) extends Bus:
     elapsed += waitClocks
     waitClocks = 0
     while elapsed < end do
-      busCycles = 0
-      checked = -1
-      lockAt = -1
-      polledNmi = false
-      val masked = (cpu.p & 4) != 0
-      val cycles = cpu.step()
-      if cycles > busCycles then
-        lastCycle = elapsed+waitClocks+(cycles-1)*6
-        refresh(lastCycle)
-      if checked != lastCycle then poll(lastCycle)
-      val irq = polledIrq || (expansion != null && expansion.irq)
-      if polledNmi || irq then cpu.waiting = false
-      cpu.nmi = polledNmi
-      val maskAtPoll = cpu.opcode match
-        case 0x58 | 0x78 | 0x28 | 0xc2 | 0xe2 => masked
-        case _ => (cpu.p & 4) != 0
-      cpu.sampledIrq = irq && !maskAtPoll
-      // An accepted interrupt converts the idle half of a two-cycle
-      // implied instruction into an extra (discarded) opcode fetch.
-      if (cpu.nmi || cpu.sampledIrq) && cycles == 2 && busCycles == 1 then
-        read(cpu.pb | cpu.pc)
-      if clockPorts && cycles > busCycles then expansion.run((cycles-busCycles)*6)
-      while aluCycles > 0 && busCycles < cycles do
-        mathCycle()
-        busCycles += 1
-      val clocks = cycles*6 + waitClocks
-      waitClocks = 0
-      elapsed += clocks
+      if dmaMask != 0 || dmaStarted then runDma(end)
+      else stepCpu()
     if expansion != null && !clockPorts then expansion.run(end-sliceStart)
     audioTo(end)
+
+  private def stepCpu(): Unit =
+    busCycles = 0
+    checked = -1
+    lockAt = -1
+    polledNmi = false
+    val masked = (cpu.p & 4) != 0
+    val cycles = cpu.step()
+    if cycles > busCycles then
+      if resume || cycleTime+(cycles-busCycles-1)*6 >= hRequest then
+        while cycles > busCycles do idle()
+      else
+        lastCycle = elapsed+waitClocks+(cycles-1)*6
+        refresh(lastCycle)
+    if checked != lastCycle then poll(lastCycle)
+    val irq = polledIrq || (expansion != null && expansion.irq)
+    if polledNmi || irq then cpu.waiting = false
+    cpu.nmi = polledNmi
+    val maskAtPoll = cpu.opcode match
+      case 0x58 | 0x78 | 0x28 | 0xc2 | 0xe2 => masked
+      case _ => (cpu.p & 4) != 0
+    cpu.sampledIrq = irq && !maskAtPoll
+    // An accepted interrupt converts the idle half of a two-cycle
+    // implied instruction into an extra (discarded) opcode fetch.
+    if (cpu.nmi || cpu.sampledIrq) && cycles == 2 && busCycles == 1 then
+      read(cpu.pb | cpu.pc)
+    if clockPorts && cycles > busCycles then expansion.run((cycles-busCycles)*6)
+    while aluCycles > 0 && busCycles < cycles do
+      mathCycle()
+      busCycles += 1
+    val clocks = cycles*6 + waitClocks
+    waitClocks = 0
+    elapsed += clocks
 
   private var audioPosition = 0
   private var audioLimit = 0
   private def syncAudioPort(): Unit =
     // Port transfers can form an entire handshake within one CPU slice.
     // Include access clocks already charged for the current instruction.
-    val time = elapsed + waitClocks + (if inDma then 0 else busCycles*6)
-    // A long multi-channel DMA can extend beyond this field. PCM for
-    // later fields must not be emitted into this field's buffer.
+    val time = cycleTime
+    // An access in the last instruction or DMA slot can cross a field
+    // boundary. Keep later PCM out of this field's buffer.
     audioTo(time.min(audioLimit))
 
   private def audioTo(end: Int): Unit =
@@ -380,10 +476,13 @@ final class Machine(val cart: Cartridge) extends Bus:
       sliceStart = next
 
   def frame(render: Boolean = true): Unit =
+    video = render
+    running = true
     line = 0
     apu.dsp.samples = 0
     ppu.beginFrame()
-    horizontal(true)
+    hdma = 255 // a disabled channel can still be enabled during the field
+    java.util.Arrays.fill(transfer,false)
     val interlace = ppu.interlacedTiming
     val fieldLines = if interlace && !ppu.oddField then lines+1 else lines
     val short = !cart.pal && !interlace && ppu.oddField
@@ -398,6 +497,10 @@ final class Machine(val cart: Cartridge) extends Bus:
       val length = if shortLine then 1360 else if long && line == 311 then 1368 else 1364
       sliceStart = 0
       lineLength = length
+      pendingH = false
+      rendered = false
+      setupH = line == 0
+      hRequest = if setupH then 12+dmaPhase(0) else if line < ppu.height then 1104 else Int.MaxValue
       refreshAt = 538-((fieldPhase+lineStart)&7)
       if elapsed >= refreshAt then
         elapsed += 40
@@ -411,10 +514,12 @@ final class Machine(val cart: Cartridge) extends Bus:
         if io(0x201) >= 128 then ppu.latch(light,line)
       if light >= 0 && light*4 < 1096 then detect()
       slice(1096)
-      if line > 0 && !vblank then ppu.draw(line-1,render)
-      if line < ppu.height then horizontal(false)
+      finishLine()
       if light*4 >= 1096 then detect()
       slice(length)
+      if hRequest != Int.MaxValue then
+        dmaOffset = 0
+        horizontal(false)
       events.advance(lineStart+length)
       elapsed -= length
       // A port access in the last instruction may fall on the next line.
@@ -425,6 +530,7 @@ final class Machine(val cart: Cartridge) extends Bus:
       joy.advance(lineStart)
       line += 1
     fieldPhase = (fieldPhase+fieldClocks)&255
+    running = false
 
   io(0x201) = 255
   io(0x202) = 255
@@ -432,3 +538,7 @@ final class Machine(val cart: Cartridge) extends Bus:
   put(0x207,511)
   put(0x209,511)
   cpu.reset()
+  // First opcode fetch at master clock 186. reset() already read the
+  // two vector bytes, whose wait clocks have been charged by tick().
+  elapsed = 186-waitClocks
+  busCycles = 0

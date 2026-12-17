@@ -10,7 +10,8 @@ final class Ppu(pal: Boolean):
   r(0) = 128
   val pixels = Array.fill(512*478)(0xff000000)
   private var vm, buffer, cg, low, oa, original, scrollLatch, m7Latch, fixed = 0
-  private var h, v, status, field = 0
+  private var h, v, status = 0
+  private var field = 1 // beginFrame toggles into field zero on power-up
   private var hHigh, vHigh, latched = false
   private val sx, sy = new Array[Int](4)
   private val matrix = new Array[Int](8)
@@ -47,7 +48,19 @@ final class Ppu(pal: Boolean):
         case 1 => 32
         case _ => 128)) & 65535
   private def oIndex = if oa < 512 then oa else 512 | (oa & 31)
-  def read(reg: Int, x: Int, y: Int, open: Int): Int = reg match
+  // Each PPU holds its own last read. Bits left undriven by a port
+  // see that chip's data bus, independent of intervening CPU accesses.
+  private var bus1, bus2 = 0
+  def read(reg: Int, x: Int, y: Int, open: Int): Int =
+    val data = readPort(reg,x,y,open)
+    reg match
+      case 52 | 53 | 54 | 56 | 57 | 58 | 62 => bus1 = data
+      case 59 | 60 | 61 | 63 => bus2 = data
+      case _ => ()
+    data
+  private def readPort(reg: Int,x: Int,y: Int,open: Int): Int = reg match
+    case 4 | 5 | 6 | 8 | 9 | 10 | 20 | 21 | 22 | 24 | 25 | 26 |
+         36 | 37 | 38 | 40 | 41 | 42 => bus1
     case 52 | 53 | 54 => ((matrix(2)*r(28).toByte) >> (8*(reg-52))) & 255
     case 55 => latch(x,y); open
     case 56 =>
@@ -61,12 +74,12 @@ final class Ppu(pal: Boolean):
     case 59 =>
       val b = palette(cg >> 1)
       cg = (cg+1) & 511
-      if (cg & 1) == 1 then b & 255 else (b >> 8) | (open & 128)
-    case 60 => hHigh = !hHigh; if hHigh then h & 255 else h >> 8
-    case 61 => vHigh = !vHigh; if vHigh then v & 255 else v >> 8
-    case 62 => status | 1
+      if (cg & 1) == 1 then b & 255 else (b >> 8) | (bus2 & 128)
+    case 60 => hHigh = !hHigh; if hHigh then h & 255 else (h >> 8) | (bus2 & 254)
+    case 61 => vHigh = !vHigh; if vHigh then v & 255 else (v >> 8) | (bus2 & 254)
+    case 62 => status | (bus1 & 16) | 1
     case 63 =>
-      val result = (field << 7) | (if latched then 64 else 0) | (if pal then 16 else 0) | 3
+      val result = (field << 7) | (bus2 & 32) | (if latched then 64 else 0) | (if pal then 16 else 0) | 3
       hHigh = false; vHigh = false; latched = false
       result
     case _ => open

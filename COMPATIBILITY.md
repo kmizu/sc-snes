@@ -4,10 +4,10 @@
 
 | 対象 | CI で確認する動作 | 残る制限 |
 | --- | --- | --- |
-| 65C816 | gilyon の full と basic が最終番号で Success。モード切替、リセット、実行幅を単体検査。IRQ / NMI の診断 6 本で最終分岐と画面の色を照合 | 一部の命令内のバスサイクル、DMA や停止中の割り込み受付。長時間の割り込み記録を比較する `irq.smc` と `nmi.smc` は不一致 |
-| バス、DMA、HDMA | VRAM 転送、A バスと WRAM のアクセス制限、乗算 8 サイクルと除算 16 サイクルの途中経過、直接・間接 HDMA の走査線別出力 | 命令内の内部サイクル位置、DMA と HDMA の競合や途中のレジスタ変化は近似。乗除算 ROM は各 200 フレームで打ち切る |
+| 65C816 | gilyon の full と basic が最終番号で Success。モード切替、リセット、実行幅を単体検査。IRQ / NMI の診断 9 本で最終分岐と画面の色を照合。TSC のスタック転送とフラグを検査 | 一部の命令内のバスサイクル、DMA や停止中の割り込み受付、リセット時の未初期化 RAM とスタックの状態 |
+| バス、DMA、HDMA | VRAM 転送、A バスと WRAM のアクセス制限、乗算 8 サイクルと除算 16 サイクルの途中経過、直接・間接 HDMA の走査線別出力、途中で有効になる HDMA、通常 DMA のフィールドをまたぐ進行と HDMA による中断 | 命令内の内部サイクル位置、同じチャンネルの競合、特殊チップとのバス共有には近似が残る。乗除算 ROM は各 200 フレームで打ち切る |
 | NTSC / PAL | 通常・インターレースのフィールド長、短い走査線と長い走査線、水平位置 323・327 のドット長、音声サンプル数 | フィールド途中での切替、CPU の命令内でカウンタを読み取る時刻 |
-| PPU | BG、OBJ の枚数とタイル数の制限、色演算、ウィンドウ、Mode 7、EXTBG、512×478 の回帰、走査線間の 256 / 512 切替、Mode 2 / 4 / 6 のタイル単位スクロール | 走査線単位で描画。途中のレジスタ変更、メモリのアクセス制限、一部の高解像度・モザイク・オフセット処理 |
+| PPU | PPU1 / PPU2 個別のオープンバス、BG、OBJ の枚数とタイル数の制限、色演算、ウィンドウ、Mode 7、EXTBG、512×478 の回帰、走査線間の 256 / 512 切替、Mode 2 / 4 / 6 のタイル単位スクロール | 走査線単位で描画。途中のレジスタ変更、メモリのアクセス制限、一部の高解像度・モザイク・オフセット処理 |
 | SPC700 / IPL | gilyon の命令試験、PeterLemon の 81 命令コード、タイマー、命令内のメモリアクセス、通常転送と高速転送の比較、任意の外部 IPL、TEST レジスタによる RAM 制御と分周、I/O からの命令実行 | 標準搭載の互換 IPL は実機とバイト列が異なる。大きなウェイト設定での実機の不安定さ、命令内のチップ間同期に制約 |
 | S-DSP | 32 クロックの処理順、BRR の先読み、ガウス補間、発音開始、音量、左右の FIR、エコーの長さと位置、ノイズ、公開ゲームの PCM 出力 | 再生中に BRR を書き換える試験で差が残る。すべてのレジスタの更新タイミングを実機と比較できてはいない |
 | 入力 | 4 系統の自動読み取り途中の値とビジー信号、SDL 仮想パッドの再割り当てと着脱、マルチタップ、マウス、スコープ、Justifier | 物理パッドの試験は手動。転送中のストローブ競合は実機未検証。ポインターは 1 個。マウス加速と光線銃の検出は近似。キーボード型の特殊機器などは未対応 |
@@ -28,7 +28,11 @@ DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。
 
 パッドの自動読み取りは [Fullsnes](https://problemkaputt.de/fullsnes.htm) に従って、224 行表示の初回は垂直帰線期間の先頭から 298 マスタークロック後に開始する。以後も 256 クロックの分周をフィールド間で維持する。[ares のタイミング処理](https://github.com/ares-emulator/ares/blob/master/ares/sfc/cpu/timing.cpp) も参考に、データの取り込みとレジスタへの反映を 128 クロックずらした。テストでは開始前、ストローブ中、各ビットの反映直前と直後、4,224 クロック後の終了を検査する。
 
-[KungFuFurby の診断 ROM 集](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100/KungFuFurby-test-ROMs) のうち [TimingChecks](src/test/scala/scsnes/TimingChecks.scala) で検査するのは `demo_irqtest`、`demo_nmitest`、`test_irq`、`test_nmi`、`test_irqb`、`test_irq4200`。中断された命令の先読みでカウンタや WRAM のポートに生じる副作用も対象。比較器の遅延やラッチの解除は [ares の IRQ 処理](https://github.com/ares-emulator/ares/blob/master/ares/sfc/cpu/irq.cpp) と [WDC65816 のバス処理](https://github.com/ares-emulator/ares/blob/master/ares/component/processor/wdc65816/memory.cpp) も参考にした。
+[KungFuFurby の診断 ROM 集](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100/KungFuFurby-test-ROMs) の 13 本を [TimingChecks](src/test/scala/scsnes/TimingChecks.scala) で検査する。`snes_test_tsc` は画面の Passed を確認する。割り込みの単体診断は `demo_irqtest`、`demo_nmitest`、`test_irq`、`test_nmi`、`test_irqb`、`test_irq4200`。中断された命令の先読みでカウンタや WRAM のポートに生じる副作用も対象。比較器の遅延やラッチの解除は [ares の IRQ 処理](https://github.com/ares-emulator/ares/blob/master/ares/sfc/cpu/irq.cpp) と [WDC65816 のバス処理](https://github.com/ares-emulator/ares/blob/master/ares/component/processor/wdc65816/memory.cpp) も参考にした。
+
+リセット直後は偶数フィールドから開始し、[5A22 の起動処理の参考実装](https://github.com/ares-emulator/ares/blob/master/ares/sfc/cpu/cpu.cpp) に基づいて 186 マスタークロック後に最初の命令を読む。`irq.smc` と `nmi.smc` の計測結果を各 4,096 バイトの比較表と照合する。`test_irq4209` は測定専用なので、割り込みを設定した 32〜47 行の各行で 2 回のカウンタ読み取りが成功し、その間隔が 75 または 76 ドットであることを確認する。
+
+同じ診断集の `test_hdma`、`test_hdmasync`、`test_hdmatiming` も CI で実行する。`test_hdmasync` は 256 通りのチャンネル選択を 2 通りの開始時刻で測る。全 2,048 バイトを照合し、先頭の値は診断 ROM が CPU バージョン 2 に対して指定する $0085 を使う。`test_hdmatiming` は自己判定の対象となる 64 バイトに加え、通常 DMA と HDMA が重なる 4 パターンの 32 バイトも照合する。転送開始の同期は [Anomie のタイミング資料](https://wiki.superfamicom.org/timing) と [ares の DMA](https://github.com/ares-emulator/ares/blob/master/ares/sfc/cpu/dma.cpp) を参照。HDMA が中断した通常転送の再開には、上記の測定値から 8 マスタークロックの待ち時間を仮定した。全条件での実機計測は行っていない。
 
 ## 再現手順
 

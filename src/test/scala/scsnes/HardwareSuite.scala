@@ -102,6 +102,42 @@ class HardwareSuite extends munit.FunSuite:
     intercept[IllegalArgumentException](Cartridge.parse(Array.emptyByteArray))
     intercept[IllegalArgumentException](Cartridge.parse(Array.fill[Byte](32768)(-1)))
   }
+  test("PPU1 and PPU2 independently retain open bus bits across CPU accesses") {
+    val m = new Machine(Cartridge.parse(rom()))
+    m.ppu.oam(0) = 0x51
+    m.ppu.palette(0) = 0x1abc
+    assertEquals(m.read(0x2138),0x51)
+    assertEquals(m.read(0x213b),0xbc)
+    m.write(0x123,0)
+    assertEquals(m.read(0x2104),0x51)
+    assertEquals(m.read(0x213b),0x9a)
+    assertEquals(m.read(0x213e)&16,16)
+    m.ppu.latch(0x1a0,0x4f)
+    assertEquals(m.read(0x213c),0xa0)
+    assertEquals(m.read(0x213c),0xa1)
+    assertEquals(m.read(0x213f)&32,32)
+  }
+
+  test("DMA visible progress across fields, prefetched instruction and completion") {
+    val bytes = rom()
+    // STA $420B starts a bank transfer. INC $01 must run just once afterwards.
+    Array(0xa9,1,0x8d,0x0b,0x42,0xe6,1,0xdb).map(_.toByte).copyToArray(bytes)
+    val m = new Machine(Cartridge.parse(bytes))
+    m.write(0x4301,0xc0)
+    m.write(0x4304,0x7e)
+    def word(at: Int): Int = m.read(at) | (m.read(at+1)<<8)
+    m.frame(false)
+    val sent = word(0x4302)
+    assert(sent > 42000 && sent < 45000)
+    assertEquals(word(0x4305),65536-sent)
+    assertEquals(m.read(1),0)
+    m.frame(false)
+    assertEquals(word(0x4302),0)
+    assertEquals(word(0x4305),0)
+    assertEquals(m.read(1),1)
+    assert(m.cpu.stopped)
+  }
+
   test("DMA mode 1 streams little endian VRAM words and updates the source") {
     val m = new Machine(Cartridge.parse(rom()))
     m.write(0x2115,128)
@@ -616,9 +652,11 @@ class HardwareSuite extends munit.FunSuite:
       def nanos(clocks: Int) = clocks*1000000000L/m.clock
       val nominal = m.lines*1364
       m.frame(false)
-      assertEquals(m.frameNanos,nanos(nominal + (if pal && interlace then 4 else if !pal && !interlace then -4 else 0)))
-      m.frame(false)
+      assert(!m.ppu.oddField)
       assertEquals(m.frameNanos,nanos(nominal + (if interlace then 1364 else 0)))
+      m.frame(false)
+      assert(m.ppu.oddField)
+      assertEquals(m.frameNanos,nanos(nominal + (if pal && interlace then 4 else if !pal && !interlace then -4 else 0)))
   }
   test("DSP-2 tile conversion, overlay, reversal, unsigned product and downsampling") {
     val m = board(0x20,5)
@@ -725,12 +763,19 @@ class HardwareSuite extends munit.FunSuite:
       val m = new Machine(Cartridge.parse(rom()))
       val table = if indirect then Seq(2,0,3,0x82,1,3,0) else Seq(2,10,0x82,9,7,0)
       table.zipWithIndex.foreach((v,i) => m.write(0x200+i,v))
+      m.write(0x200+table.length,0xaa)
+      m.write(0x201+table.length,0xbb)
       Seq(10,9,7).zipWithIndex.foreach((v,i) => m.write(0x300+i,v))
       Seq(if indirect then 64 else 0,0,0,2,126,0,0,126).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
       m.ppu.palette(0) = 31
       m.write(0x420c,1)
       m.frame()
-      assertEquals(m.read(0x4308),table.length)
+      // test_hdma.smc checks that the last indirect channel reads one
+      // more byte after the terminator, into the high half of DAS.
+      assertEquals(m.read(0x4308),table.length+(if indirect then 1 else 0))
+      if indirect then
+        assertEquals(m.read(0x4305),0)
+        assertEquals(m.read(0x4306),0xaa)
       assertEquals(m.read(0x430a),0)
       val top = (0 until 5).map(y => (m.ppu.pixels(512*y) >>> 16) & 255)
       assert(top(0) == top(1) && top(1) > top(2) && top(2) > top(3) && top(3) == top(4),top.toString)

@@ -30,6 +30,7 @@ final class Cpu(bus: Bus):
     emulation = true; p = 0x34; s = 0x1ff
     waiting = false; stopped = false; nmi = false; irq = false
     sampledIrq = false
+    prefetched = -1
     pc = word(0xfffc)
 
   private inline def has(f: Int) = (p & f) != 0
@@ -174,7 +175,23 @@ final class Cpu(bus: Bus):
     2,6,3,4,3,3,5,6,2,2,2,3,4,4,6,5, 2,5,5,7,6,4,6,6,2,4,3,3,6,4,7,5,
     2,6,3,4,3,3,5,6,2,2,2,3,4,4,6,5, 2,5,5,7,5,4,6,6,2,4,4,2,8,4,7,5)
 
+  // MDMA takes over after the next fetch. Retain its result even when
+  // the transfer outlives the field in which it was requested.
+  private var prefetched = -1
+  private[scsnes] def prefetch(): Unit = prefetched = rd(pb | pc)
+  private def fetchOpcode(): Int =
+    if prefetched < 0 then next()
+    else
+      val value = prefetched
+      prefetched = -1
+      pc = (pc+1) & 65535
+      value
+
   def step(): Int =
+    val paid = if prefetched < 0 then 0 else 1
+    execute() - paid
+
+  private def execute(): Int =
     opcode = -1
     if stopped then return 2
     if nmi || irq || sampledIrq then
@@ -182,13 +199,13 @@ final class Cpu(bus: Bus):
       if nmi || sampledIrq || !has(I) then
         sampledIrq = false
         // The aborted opcode fetch is observable on read-sensitive ports.
-        rd(pb | pc)
+        if prefetched < 0 then rd(pb | pc) else prefetched = -1
         bus.idle()
         interrupt(if nmi then (if emulation then 0xfffa else 0xffea) else (if emulation then 0xfffe else 0xffee), false)
         nmi = false
         return if emulation then 7 else 8
     if waiting then return 2
-    val op = next()
+    val op = fetchOpcode()
     opcode = op
     val m = if has(M) then 255 else 65535
     val i = if has(X) then 255 else 65535

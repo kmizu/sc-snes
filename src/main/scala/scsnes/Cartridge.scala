@@ -186,8 +186,13 @@ object Cartridge:
   import RomFiles.read
   private val limit = RomFiles.limit + 512
   def load(file: Path): Cartridge = load(file,NecFirmware.home)
-  def load(file: Path,firmwareDir: Path): Cartridge =
+  def load(file: Path,firmwareDir: Path): Cartridge = load(file,firmwareDir,RomLayout.Auto)
+  def load(file: Path,layout: RomLayout): Cartridge = load(file,NecFirmware.home,layout)
+  private def load(file: Path,firmwareDir: Path,layout: RomLayout): Cartridge =
     val (bytes,name) = read(file)
+    if layout != RomLayout.Auto then
+      require(!Seq(".st",".gb",".sgb",".bs").exists(name.endsWith),"SNES ROM required")
+      return parse(bytes,Some(firmwareDir),layout=layout)
     if name.endsWith(".gb") || name.endsWith(".sgb") then
       val (bios,game) = SuperGameBoy.load(bytes,firmwareDir)
       new Cartridge(bios,Mapping.LoROM,Some(firmwareDir),gb=Some(game))
@@ -203,14 +208,18 @@ object Cartridge:
       val slot = cart.bs.filter(_.pack.isEmpty).getOrElse(throw new IllegalArgumentException("No BS Memory slot"))
       new Cartridge(cart.rom,cart.mapping,Some(firmwareDir),bs=Some(slot.copy(pack=Some(new BsMemory(other)))))
   def parse(bytes: Array[Byte]): Cartridge = parse(bytes,None)
+  def parse(bytes: Array[Byte],layout: RomLayout): Cartridge = parse(bytes,None,layout=layout)
   private def normalize(bytes: Array[Byte]): Array[Byte] =
     require(bytes.length <= limit, "ROM > 8 MiB")
     val data = if bytes.length % 1024 == 512 then bytes.drop(512) else bytes
     require(data.length >= 32768 && data.length <= limit-512 && data.length % 1024 == 0, "ROM size")
     data
 
-  private def parse(bytes: Array[Byte],firmwareDir: Option[Path],bsFile: Boolean = false): Cartridge =
+  private def parse(bytes: Array[Byte],firmwareDir: Option[Path],bsFile: Boolean = false,
+                    layout: RomLayout = RomLayout.Auto): Cartridge =
     val data = normalize(bytes)
+    if !layout.accepts(data.length) then throw new RomLayout.InvalidSize(layout)
+    if layout != RomLayout.Auto then return standard(data,firmwareDir,layout)
     def dir = firmwareDir.getOrElse(NecFirmware.home)
     if BsMedia.bios(data) then
       return new Cartridge(data,Mapping.LoROM,firmwareDir,bs=Some(BsMedia(true,None,None)))
@@ -226,13 +235,12 @@ object Cartridge:
     if SufamiTurbo.matches(data) then
       val t = SufamiTurbo.load(data,None,firmwareDir.getOrElse(NecFirmware.home))
       return new Cartridge(t.bios,Mapping.LoROM,None,Some(t))
-    // A Type 1 copier stores odd 32 KiB pages first and even pages
-    // second. Score the two layouts in place before moving any bytes.
-    val half = data.length/2
-    def offset(addr: Int) =
-      (if (addr & 0x8000) == 0 then half else 0) + ((addr >> 16) << 15) + (addr & 0x7fff)
-    def score(m: Mapping,interleaved: Boolean): Int =
-      def u(i: Int) = data(if interleaved then offset(i) else i) & 255
+    standard(data,firmwareDir,layout)
+
+  private def standard(data: Array[Byte],firmwareDir: Option[Path],layout: RomLayout): Cartridge =
+    import RomLayout.*
+    def score(m: Mapping,order: RomLayout): Int =
+      def u(i: Int) = data(order.source(i,data.length)) & 255
       def word(i: Int) = u(i) | (u(i+1) << 8)
       val h = m.header
       val mode = u(h + 21) & 15
@@ -246,21 +254,30 @@ object Cartridge:
         case Mapping.HiROM => mode == 1 || mode == 10 || mode == 5
         case Mapping.ExHiROM => mode == 5
       if matching then s += 3
-      if interleaved && (!matching || (u(h+21) & 0xe0) != 0x20) then return -100
+      if layout == Auto && order != Plain && (!matching || (u(h+21) & 0xe0) != 0x20) then return -100
       if m == Mapping.ExHiROM && mode == 5 then s += 5
       if u(h+23) >= 5 && u(h+23) <= 13 then s += 2
       if Set(0x78,0x18,0x4c,0x5c,0xc2,0x9c,0xa9,0xd8)(first) then s += 4
       s
     val options = Mapping.values.filter(_.header + 64 <= data.length)
-    val raw = options.maxBy(score(_,false))
-    val rawScore = score(raw,false)
-    val alternate = Option.when(data.length%65536 == 0)(options.maxBy(score(_,true)))
-      .filter(m => score(m,true) >= 10 && score(m,true) > rawScore)
-    val selected = alternate.getOrElse(raw)
-    require(alternate.isDefined || rawScore > 0,"ROM header / RESET")
-    val rom = if alternate.isEmpty then data else
-      val ordered = new Array[Byte](data.length)
-      for page <- data.indices by 32768 do System.arraycopy(data,offset(page),ordered,page,32768)
-      ordered
+    // Type 2 never moves the first bank, so the header cannot identify it.
+    val orders = if layout != Auto then Seq(layout) else Seq(Plain,Type1,GD24).filter(_.accepts(data.length))
+    val candidates = for
+      order <- orders
+      m <- options
+      value = score(m,order)
+      if value > 0 && (layout != Auto || order == Plain || value >= 10)
+    yield (order,m,value)
+    require(candidates.nonEmpty,"ROM header / RESET")
+    lazy val total = data.foldLeft(0)((sum,b) => sum+(b & 255))
+    def rank(candidate: (RomLayout,Mapping,Int)): (Int,Int) =
+      val (order,m,value) = candidate
+      if data.length != 0x300000 || orders.size == 1 then return (0,value)
+      val h = order.source(m.header,data.length)
+      def word(i: Int) = (data(h+i) & 255) | ((data(h+i+1) & 255) << 8)
+      val correct = word(28)+word(30) == 65535 && word(30) == order.checksum24(data,total)
+      (if correct then 1 else 0,value)
+    val (order,selected,_) = candidates.maxBy(rank)
+    val rom = order.decode(data)
     val slot = Option.when(BsMedia.slot(rom,selected.header))(BsMedia(false,None,None))
     new Cartridge(rom,selected,firmwareDir,bs=slot)

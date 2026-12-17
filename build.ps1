@@ -125,7 +125,7 @@ try {
             Get-CheckedRomFile "$base/$relative" "$path/$(Split-Path -Leaf $relative)" $hash
         }
         $tasks += 'Test / runMain scsnes.AudioChecks'
-        $tasks += 'Test / runMain scsnes.UiProbe target/rom-tests/hardware/ctrltest_simple.sfc'
+        $tasks += 'Test / runMain scsnes.UiProbe --layout=plain target/rom-tests/hardware/ctrltest_simple.sfc'
     }
     if ($ChipTests) {
         $base = 'https://raw.githubusercontent.com/PeterLemon/SNES/350b394e86ec5d62f600b5cbf64cdce3721bb6ef'

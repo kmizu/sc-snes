@@ -11,7 +11,7 @@
 | SPC700 / IPL | gilyon の命令試験、PeterLemon の 81 命令コード、タイマー、命令内のメモリアクセス、通常転送と高速転送の比較、任意の外部 IPL、TEST レジスタによる RAM 制御と分周、I/O からの命令実行 | 標準搭載の互換 IPL は実機とバイト列が異なる。大きなウェイト設定での実機の不安定さ、命令内のチップ間同期に制約 |
 | S-DSP | 32 クロックの処理順、BRR の先読み、ガウス補間、発音開始、音量、左右の FIR、エコーの長さと位置、ノイズ、公開ゲームの PCM 出力 | すべてのレジスタの更新タイミングを実機と比較できてはいない |
 | 入力 | 4 系統の自動読み取り途中の値とビジー信号、SDL 仮想パッドの再割り当てと着脱、マルチタップ、マウス、スコープ、Justifier | 物理パッドの試験は手動。転送中のストローブ競合は実機未検証。ポインターは 1 個。マウス加速と光線銃の検出は近似。キーボード型の特殊機器などは未対応 |
-| 通常カートリッジ | LoROM / HiROM の起動と SRAM、ExHiROM の合成 ROM、ZIP、分割 ROM（.1〜.9）、各部のコピーヘッダ、Type 1 インターリーブ | Type 2・GD24 などの別形式、ヘッダが曖昧な ROM、特殊基板のミラー配置、ExHiROM の実ゲーム |
+| 通常カートリッジ | LoROM / HiROM の起動と SRAM、ExHiROM の合成 ROM、ZIP、分割 ROM（.1〜.9）、各部のコピーヘッダ、Type 1・Type 2・GD24 の復元とセーブの共有、単体 EXE での Type 2 バンク読み出し | Type 2 は手動指定のみ。ヘッダが曖昧な ROM、特殊基板のミラー配置、ExHiROM の実ゲーム |
 | Super FX | GSU テスト 40 本と OpenSNES のデモ 2 本、分岐遅延と IRQ | 待ち時間と競合、実ゲーム |
 | SA-1 | リセット、共有メモリ、DMA、演算、割り込み、ベンチマークとデモの進行 | 競合、転送時間、ベンチマーク数値の実機一致、実ゲーム |
 | DSP-1 / DSP-2 | DSP-1 の演算・ラスタ転送とデモ、DSP-2 のタイル変換・透過合成・反転・乗算・縮小 | コマンド単位で近似。固定小数点精度や未実装コマンド、実ゲーム |
@@ -27,6 +27,12 @@
 | Windows 配布版 | 日英切替、ポーズ、コントローラ画面。Java が PATH にない状態で単体 EXE を起動、公開 ROM の指定起動と終了、展開先の削除 | 実機の画面・スピーカー・USB の確認は手動 |
 
 DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。
+
+### ROM の並び順
+
+[並び順の変換](src/main/scala/scsnes/RomLayout.scala) は [Snes9x のメモリ配置](https://github.com/snes9xgit/snes9x/blob/master/memmap.cpp#L782-L879) を参考に、読み出し元のアドレスを Scala で計算する。Type 1 は 64 KiB の倍数、Type 2 は 1 MiB の倍数、GD24 は 3 MiB のイメージに対応。Type 2 は先頭バンクが動かず、ヘッダやチェックサムで区別できないため手動で指定する。3 MiB の GD24 と Type 1 では [末尾 1 MiB を重複させたチェックサム](https://snes.nesdev.org/wiki/ROM_header#Checksum) を使う。チェックサムが同じ場合や改変された場合は誤判定しうる。
+
+[合成 ROM の検査](src/test/scala/scsnes/RomFilesSuite.scala) で復元後の全バイト、マッピング、バンクをまたぐ読み出し、SRAM の共有を確認する。単体 EXE は Type 2 のファイルを起動し、別のバンクから読み出した値が通常版のセーブ先にあることを確認する。実際のコピー機で作ったファイルは未検証。
 
 [Mooneye の検査](src/test/scala/scsnes/MooneyeChecks.scala) は [2024 年 9 月版](https://github.com/Gekkio/mooneye-test-suite/tree/443f6e1) の SGB に該当する acceptance 67 本と emulator-only 28 本を使用する。ICD2 のリセット解除とクロック供給から始め、各 ROM のシンボルで指定された終了ループと B・C・D・E・H・L の合格値を確認する。この検査では SNES 側の画面は使わない。OAM DMA の開始・終了と再開、割り込み処理中の IE 書き換え、LCD の読み書きの境界、スプライト 105 配置による転送時間などが対象。MBC1M のバンク配線は [Pan Docs](https://github.com/gbdev/pandocs/blob/master/src/MBC1.md) を参考にした。
 

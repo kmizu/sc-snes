@@ -34,11 +34,20 @@ internal static class Standalone
             var start = new ProcessStartInfo(Path.Combine(work, "sc-snes.exe"));
             start.UseShellExecute = false;
             start.WorkingDirectory = work;
-            if (args.Length > 0)
-                start.Arguments = "\"" + Path.GetFullPath(args[0]) + "\"";
-
-            if (args.Length > 1)
-                start.Arguments += " \"" + Path.GetFullPath(args[1]) + "\"";
+            int firstPath = 0;
+            if (args.Length > 0 && args[0].StartsWith("--layout=", StringComparison.Ordinal))
+            {
+                // Keep the layout option intact for JavaFX's named parameters.
+                if (!System.Text.RegularExpressions.Regex.IsMatch(args[0], @"\A--layout=[A-Za-z0-9]+\z"))
+                    throw new ArgumentException("Invalid --layout option.");
+                start.Arguments = args[0];
+                firstPath = 1;
+            }
+            for (int i = firstPath; i < Math.Min(args.Length, firstPath + 2); i++)
+            {
+                if (start.Arguments.Length > 0) start.Arguments += " ";
+                start.Arguments += "\"" + Path.GetFullPath(args[i]) + "\"";
+            }
 
             using (var child = Process.Start(start))
             {

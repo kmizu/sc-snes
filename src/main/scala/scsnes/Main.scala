@@ -205,13 +205,23 @@ class Player extends Application:
     e.printStackTrace()
     alert(Alert.AlertType.ERROR,heading,Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
 
-  private def choose(pair: Boolean = false,pack: Boolean = false): Unit = suspend {
+  private def orderName(order: RomLayout): String = order match
+    case RomLayout.Plain => tr("並べ替えなし","Plain")
+    case RomLayout.Type1 => "Type 1"
+    case RomLayout.Type2 => "Type 2"
+    case RomLayout.GD24 => "Game Doctor 24 Mbit"
+    case RomLayout.Auto => tr("自動判定","Auto")
+
+  private def choose(pair: Boolean = false,pack: Boolean = false,order: RomLayout = RomLayout.Auto): Unit = suspend {
     val fc = new FileChooser
     fc.setTitle(
       if pack then tr("BS-X本体または対応ゲームを開く","Open BS-X base or compatible game")
       else if pair then tr("スーファミターボ  ·  スロットA","Sufami Turbo  ·  Slot A")
+      else if order != RomLayout.Auto then tr("ROMを開く","Open ROM") + "  ·  " + orderName(order)
       else tr("ROMを開く","Open ROM"))
-    fc.getExtensionFilters.add(new FileChooser.ExtensionFilter("SNES ROM","*.sfc","*.smc","*.fig","*.swc","*.1","*.st","*.bs","*.gb","*.sgb","*.zip","BS-X.bin"))
+    val suffixes = Seq("*.sfc","*.smc","*.fig","*.swc","*.1","*.zip") ++
+      (if order == RomLayout.Auto then Seq("*.st","*.bs","*.gb","*.sgb","BS-X.bin") else Seq.empty)
+    fc.getExtensionFilters.add(new FileChooser.ExtensionFilter("SNES ROM",suffixes*))
     val dir = Path.of(pref.get("dir",sys.props("user.home")))
     if Files.isDirectory(dir) then fc.setInitialDirectory(dir.toFile)
     Option(fc.showOpenDialog(stage)).foreach { f =>
@@ -220,13 +230,13 @@ class Player extends Application:
                     else tr("スーファミターボ  ·  スロットB","Sufami Turbo  ·  Slot B"))
         fc.setInitialDirectory(f.getParentFile)
         Option(fc.showOpenDialog(stage)).foreach(b => load(f.toPath,Some(b.toPath)))
-      else load(f.toPath)
+      else load(f.toPath,order=order)
     }
   }
 
-  private def load(file: Path,second: Option[Path] = None): Unit =
+  private def load(file: Path,second: Option[Path] = None,order: RomLayout = RomLayout.Auto): Unit =
     try
-      val cart = second.fold(Cartridge.load(file))(b => Cartridge.pair(file,b))
+      val cart = second.fold(Cartridge.load(file,order))(b => Cartridge.pair(file,b))
       if !cart.supported && (cart.necBoard.nonEmpty || cart.st018) then
         val name = if cart.st018 then "st018" else cart.necBoard.get.file
         val folder = NecFirmware.home
@@ -247,15 +257,24 @@ class Player extends Application:
       snapshot = cart.ram.clone()
       path = Some(file.toAbsolutePath)
       slotB = second
-      val entry = (path.get.toString,second.fold("")(_.toAbsolutePath.toString))
-      val recent = (entry +: history.filterNot(_ == entry)).take(6)
-      recent.zipWithIndex.foreach { case ((a,b),i) =>
+      val entry = (path.get.toString,second.fold("")(_.toAbsolutePath.toString),order)
+      val recent = (entry +: history.filterNot(e => e._1 == entry._1 && e._2 == entry._2)).take(6)
+      recent.zipWithIndex.foreach { case ((a,b,format),i) =>
         pref.put("recent"+i,a)
         pref.put("recentB"+i,b)
+        pref.put("recentLayout"+i,format.toString)
       }
       pref.put("dir",path.get.getParent.toString)
       startGame()
     catch
+      case e: RomLayout.InvalidSize =>
+        val size = e.layout match
+          case RomLayout.GD24 => "3 MiB"
+          case RomLayout.Type2 => tr("1 MiBの倍数","a multiple of 1 MiB")
+          case _ => tr("64 KiBの倍数","a multiple of 64 KiB")
+        alert(Alert.AlertType.WARNING,tr("ROMのサイズが合わないよ","Incompatible ROM size"),
+          tr(s"${orderName(order)} はヘッダを除いて $size のROMに対応してるで。",
+            s"${orderName(order)} requires $size excluding the copier header."))
       case e: RomFiles.MissingPart =>
         alert(Alert.AlertType.WARNING,tr("分割ROMが揃っていないよ","Missing ROM part"),
           tr("同じフォルダに次のファイルが必要やで。","Place this part in the same folder as the first part.") + s"\n\n${e.name}")
@@ -310,7 +329,10 @@ class Player extends Application:
     audio.foreach(_.flush())
     refresh()
 
-  private def history = (0 until 6).map(i => (pref.get("recent"+i,""),pref.get("recentB"+i,""))).filter(_._1.nonEmpty)
+  private def history = (0 until 6).map { i =>
+    val format = RomLayout.named(pref.get("recentLayout"+i,"")).getOrElse(RomLayout.Auto)
+    (pref.get("recent"+i,""),pref.get("recentB"+i,""),format)
+  }.filter(_._1.nonEmpty)
   private def item(text: String,shortcut: String = "")(action: => Unit): MenuItem =
     val m = new MenuItem(text)
     if shortcut.nonEmpty then m.setAccelerator(javafx.scene.input.KeyCombination.valueOf(shortcut))
@@ -320,19 +342,23 @@ class Player extends Application:
     menus.getMenus.asScala.foreach(_.getItems.clear())
     val file = new Menu(tr("ファイル","File"))
     val recent = new Menu(tr("最近開いたROM","Recent ROMs"))
-    history.foreach { (entry,b) =>
+    history.foreach { (entry,b,format) =>
       val f = Path.of(entry)
       val second = Option.when(b.nonEmpty)(Path.of(b))
-      val it = item(f.getFileName.toString + second.fold("")(s => " + "+s.getFileName)) { load(f,second) }
+      val suffix = if format == RomLayout.Auto then "" else "  ·  "+orderName(format)
+      val it = item(f.getFileName.toString + second.fold("")(s => " + "+s.getFileName) + suffix) { load(f,second,format) }
       it.setMnemonicParsing(false)
       recent.getItems.add(it)
     }
     recent.setDisable(history.isEmpty)
+    val formats = new Menu(tr("ROMの並び順を指定して開く","Open ROM with layout"))
+    for order <- RomLayout.values if order != RomLayout.Auto do
+      formats.getItems.add(item(orderName(order)+"…")(choose(order=order)))
     unloadItem.setText(tr("ROMを閉じる","Close ROM"))
     unloadItem.setOnAction(_ => unload())
     file.getItems.addAll(item(tr("ROMを開く…","Open ROM…"),"Ctrl+O")(choose()),recent,unloadItem,
       item(tr("スーファミターボを2本開く…","Open Sufami Turbo pair…"))(choose(true)),
-      item(tr("ゲームとBSメモリーパックを開く…","Open game with BS Memory Pack…"))(choose(pack=true)),
+      item(tr("ゲームとBSメモリーパックを開く…","Open game with BS Memory Pack…"))(choose(pack=true)),formats,
       new SeparatorMenuItem,item(tr("終了","Quit"),"Ctrl+Q")(stage.close()))
     val game = new Menu(tr("ゲーム","Game"))
     pauseItem.setOnAction(_ => pause())
@@ -585,8 +611,12 @@ class Player extends Application:
     refresh()
     stage.show()
     timer.start()
-    val args = getParameters.getRaw.asScala
-    args.headOption.foreach(s => load(Path.of(s),args.lift(1).map(b => Path.of(b))))
+    val args = getParameters.getUnnamed.asScala
+    val order = RomLayout.named(getParameters.getNamed.getOrDefault("layout","Auto"))
+    if order.isEmpty || (order.get != RomLayout.Auto && args.size != 1) then
+      alert(Alert.AlertType.WARNING,tr("ROMの並び順を確認してな","Invalid ROM layout or number of files"),
+        "sc-snes.exe --layout=plain|type1|type2|gd24 game.sfc")
+    else args.headOption.foreach(s => load(Path.of(s),args.lift(1).map(b => Path.of(b)),order.get))
 
   override def stop(): Unit =
     timer.stop()

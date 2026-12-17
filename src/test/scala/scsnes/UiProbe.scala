@@ -2,7 +2,7 @@ package scsnes
 
 import javafx.application.{Application,Platform}
 import javafx.stage.{Stage,Window}
-import javafx.scene.control.MenuBar
+import javafx.scene.control.{Menu,MenuBar}
 import javafx.scene.layout.BorderPane
 import javafx.animation.PauseTransition
 import javafx.util.Duration
@@ -32,6 +32,7 @@ final class ProbePlayer extends Player:
     val root = stage.getScene.getRoot.asInstanceOf[BorderPane]
     val bar = root.getTop.asInstanceOf[MenuBar]
     def click(menu: Int,item: Int): Unit = bar.getMenus.get(menu).getItems.get(item).fire()
+    def fileMenu(index: Int) = bar.getMenus.get(0).getItems.get(index).asInstanceOf[Menu]
     def later(ms: Int)(action: => Unit): Unit =
       val delay = new PauseTransition(Duration.millis(ms))
       delay.setOnFinished(_ => Platform.runLater(() =>
@@ -55,6 +56,9 @@ final class ProbePlayer extends Player:
       require(bar.getMenus.get(0).getItems.get(3).getText.contains("スーファミターボ"))
       require(bar.getMenus.get(0).getItems.get(4).getText.contains("BSメモリーパック"))
       require(bar.getMenus.get(3).getItems.get(4).getText.contains("サテラビュー"))
+      require(fileMenu(5).getText == "ROMの並び順を指定して開く")
+      require(fileMenu(5).getItems.get(0).getText == "並べ替えなし…")
+      require(fileMenu(5).getItems.get(2).getText == "Type 2…")
     }
     later(2450) {
       if getParameters.getRaw.size > 0 then require(stage.getTitle.contains(".sfc"))
@@ -72,7 +76,16 @@ final class ProbePlayer extends Player:
       require(bar.getMenus.get(0).getItems.get(3).getText.contains("Sufami Turbo"))
       require(bar.getMenus.get(0).getItems.get(4).getText.contains("BS Memory Pack"))
       require(bar.getMenus.get(3).getItems.get(4).getText.contains("Satellaview"))
+      require(fileMenu(5).getText == "Open ROM with layout")
+      require(fileMenu(5).getItems.get(3).getText == "Game Doctor 24 Mbit…")
       capture(stage,"english")
+      if getParameters.getNamed.containsKey("layout") then
+        val last = fileMenu(1).getItems.get(0)
+        require(last.getText.endsWith("Plain"))
+        last.fire()
+        require(stage.getTitle.contains(".sfc"))
+        require(fileMenu(1).getItems.get(0).getText.endsWith("Plain"))
+        click(0,2)
       click(4,0)
     }
     later(3650) {

@@ -1,5 +1,5 @@
 # Run from PowerShell 7 after build.ps1 -Package. Pass -Rom to test file opening too.
-param([string]$Rom,[switch]$Turbo,[switch]$Satellaview,[switch]$SuperGameBoy)
+param([string]$Rom,[switch]$Turbo,[switch]$Satellaview,[switch]$SuperGameBoy,[switch]$Type2)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $test = Join-Path $root ('target/standalone-test-' + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -84,6 +84,21 @@ try {
         [IO.File]::WriteAllBytes("$test/$file",$gb)
         $options.ArgumentList = '"'+$test+'/'+$file+'"'
         $env:JAVA_TOOL_OPTIONS = '-Dscsnes.prefs=sc-snes-tests/sgb "-Dscsnes.saves='+$test+'/saves" "-Dscsnes.firmware='+$test+'"'
+    } elseif ($Type2) {
+        # The header and reset code stay in bank 0. Only a decoded image
+        # lets LDA $82:8000 find the signature and STA $70:0000 save it.
+        $linear = [byte[]]::new(1MB)
+        ([byte[]](0xaf,0,0x80,0x82,0x8f,0,0,0x70,0x80,0xfe)).CopyTo($linear,0)
+        ([byte[]](0x20,2,10,3,1)).CopyTo($linear,0x7fd5)
+        $linear[0x7ffd] = 0x80
+        $linear[0x10000] = 0x6d
+        $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($linear)).ToLowerInvariant()
+        $linear[0x10000] = 0
+        $linear[0x40000] = 0x6d
+        $file = 'type 2.smc'
+        [IO.File]::WriteAllBytes("$test/$file",$linear)
+        $options.ArgumentList = '--layout=type2 "'+$test+'/'+$file+'"'
+        $env:JAVA_TOOL_OPTIONS = '-Dscsnes.prefs=sc-snes-tests/type2 "-Dscsnes.saves='+$test+'/saves"'
     } elseif ($Rom) {
         $file = Split-Path -Leaf $Rom
         $options.ArgumentList = '"' + (Resolve-Path -LiteralPath $Rom).Path + '"'
@@ -96,7 +111,7 @@ try {
         Start-Sleep -Milliseconds 200
         $window = Get-Process -Name sc-snes -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -like "$temp\sc-snes-*\sc-snes.exe" -and
-                $_.MainWindowTitle -like $(if ($Rom -or $Turbo -or $Satellaview -or $SuperGameBoy) { "$file*sc-snes" } else { 'sc-snes' }) } |
+                $_.MainWindowTitle -like $(if ($Rom -or $Turbo -or $Satellaview -or $SuperGameBoy -or $Type2) { "$file*sc-snes" } else { 'sc-snes' }) } |
             Select-Object -First 1
         if ($window) { break }
     }
@@ -109,9 +124,9 @@ try {
     }
     Write-Output "$($window.MainWindowTitle) opened in $($watch.ElapsedMilliseconds) ms"
     Start-Sleep -Milliseconds 1100
-    if ($SuperGameBoy) {
+    if ($SuperGameBoy -or $Type2) {
         # Wait for autosave even on cold CI runners, then check it after close.
-        $hash = (Get-FileHash -LiteralPath "$test/$file").Hash.ToLowerInvariant()
+        if ($SuperGameBoy) { $hash = (Get-FileHash -LiteralPath "$test/$file").Hash.ToLowerInvariant() }
         $save = "$test/saves/$hash.srm"
         $deadline = $watch.Elapsed.TotalSeconds + 20
         while (!(Test-Path -LiteralPath $save) -and !$wrapper.HasExited -and $watch.Elapsed.TotalSeconds -lt $deadline) {
@@ -131,6 +146,11 @@ try {
         $saved = [IO.File]::ReadAllBytes("$test/saves/$hash.srm")
         if ($saved.Length -ne 32KB -or $saved[0] -ne 0x4d -or $saved[1] -ne 0x50) { throw 'BS-X pack did not write SRAM' }
         Write-Output 'OK: BS-X BIOS executed memory pack and persisted SRAM'
+    }
+    if ($Type2) {
+        $saved = [IO.File]::ReadAllBytes($save)
+        if ($saved.Length -ne 8KB -or $saved[0] -ne 0x6d) { throw 'Type 2 bank or save identity incorrect' }
+        Write-Output 'OK: Type 2 bank read and normalized SRAM identity'
     }
     if ($SuperGameBoy) {
         $saved = [IO.File]::ReadAllBytes($save)

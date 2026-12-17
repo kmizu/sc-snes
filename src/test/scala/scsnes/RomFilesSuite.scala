@@ -59,6 +59,55 @@ class RomFilesSuite extends munit.FunSuite:
       m.frame(false)
       assertEquals(m.wram(1).toInt,0x42)
 
+  private def gameDoctor(linear: Array[Byte]): Array[Byte] =
+    val parts = copier(linear).grouped(0x80000).toArray
+    Array(0,1,2,5,3,4).map(i => parts(i)).reduce(_ ++ _)
+
+  test("GD24 and Type 1 are distinguished by the mirrored checksum for HiROM and header position for LoROM"):
+    for map <- Seq(Mapping.HiROM,Mapping.LoROM) do
+      val raw = fixture(map,0x300000)
+      raw(0x200007) = 17
+      val sum = (raw.iterator ++ raw.iterator.drop(0x200000)).map(_ & 255).sum
+      val h = map.header
+      raw(h+28) = (~sum).toByte
+      raw(h+29) = (~sum >> 8).toByte
+      raw(h+30) = sum.toByte
+      raw(h+31) = (sum >> 8).toByte
+      for data <- Seq(raw,copier(raw),gameDoctor(raw)) do
+        val c = Cartridge.parse(data)
+        assertEquals(c.mapping,map)
+        assert(java.util.Arrays.equals(c.rom,raw))
+      raw(h+30) = (sum+1).toByte
+      val forced = Cartridge.parse(gameDoctor(raw),RomLayout.GD24)
+      assert(java.util.Arrays.equals(forced.rom,raw))
+
+  test("Explicit Type 2 in ZIP restores each MiB independently and preserves SRAM and cross-bank execution"):
+    temp { root =>
+      val raw = fixture(Mapping.LoROM,0x200000)
+      // LDA $A2:8000 reads page 34, not the page at offset $140000.
+      Array(0xaf,0,0x80,0xa2,0x8d,1,0,0xdb).map(_.toByte).copyToArray(raw)
+      val banks = raw.grouped(65536).toArray
+      val order = Array(0,4,8,12,1,5,9,13,2,6,10,14,3,7,11,15)
+      val packed = Array(0,16).flatMap(base => order.flatMap(i => banks(base+i)))
+      assert(Cartridge.parse(packed).rom eq packed)
+      val archive = root.resolve("banks.zip")
+      zip(archive,"test.smc" -> (new Array[Byte](512) ++ packed))
+      val cart = Cartridge.load(archive,RomLayout.Type2)
+      assert(java.util.Arrays.equals(cart.rom,raw))
+      val m = new Machine(cart)
+      m.frame(false)
+      assertEquals(m.wram(1).toInt,34)
+      cart.ram(45) = 86
+      cart.save(root)
+      val plain = Cartridge.parse(raw)
+      plain.restore(root)
+      assertEquals(plain.ram(45).toInt,86)
+    }
+
+  test("Incompatible page counts are rejected when forcing a copier layout"):
+    for (format,size) <- Seq(RomLayout.GD24 -> 0x200000,RomLayout.Type2 -> 0x180000,RomLayout.Type1 -> 0x18000) do
+      intercept[RomLayout.InvalidSize](Cartridge.parse(fixture(Mapping.LoROM,size),format))
+
   test("A valid raw header wins ties even with a convincing header in the second half"):
     val raw = fixture(Mapping.LoROM,0x40000)
     System.arraycopy(raw,0,raw,raw.length/2,32768)

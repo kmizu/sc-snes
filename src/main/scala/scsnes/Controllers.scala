@@ -7,9 +7,24 @@ enum DeviceKind:
   * adapter switches clock and data together, retaining the other pair's place. */
 final class ControllerPort(val pads: Array[Int], port: Int):
   import DeviceKind.*
-  var kind = Pad
+  private var connected = Pad
+  def kind: DeviceKind = connected
+  def kind_=(next: DeviceKind): Unit =
+    if next != connected then
+      connected = next
+      release()
+      speed = 0
+      directions = 0
+      scope = 0
+      lastButtons = 0
+      second = false
+      java.util.Arrays.fill(words,0)
   private val words = Array.fill(4)(0)
-  private var dx, dy, speed, scope, lastButtons = 0
+  private var dx, dy = 0L
+  private var speed, scope, lastButtons, directions = 0
+  // Measured SNS-016 responses: https://snes.nesdev.org/wiki/Mouse
+  private val medium = Array(0,1,2,3,8,10,12,21)
+  private val high = Array(0,1,4,9,12,20,24,28)
   private var second = false
   var x, y = -1
   var left, right, pause, turbo = false
@@ -26,10 +41,14 @@ final class ControllerPort(val pads: Array[Int], port: Int):
     x = -1; y = -1
     dx = 0; dy = 0
 
-  private def motion(n: Int): Int =
-    val mag = math.min(127,math.abs(n))
-    val scale = if speed == 0 then 1 else 1+math.min(if speed == 1 then 2 else 5,mag/4)
-    (if n < 0 then 128 else 0) | math.min(127,mag*scale)
+  private def motion(n: Long,previous: Int): Int =
+    if n == 0 then return previous & 128
+    val mag = math.abs(n).min(63L).toInt
+    val distance = speed match
+      case 1 => medium(mag.min(7))
+      case 2 => high(mag.min(7))
+      case _ => mag
+    (if n < 0 then 128 else 0) | distance
 
   private def onScreen = x >= 0 && x < 256 && y >= 0 && y < 239
   def beam(line: Int): Int =
@@ -49,7 +68,9 @@ final class ControllerPort(val pads: Array[Int], port: Int):
           i += 1
       case Mouse =>
         val buttons = (if right then 128 else 0) | (if left then 64 else 0)
-        words(0) = ((buttons | (speed << 4) | 1) << 16) | (motion(dy) << 8) | motion(dx)
+        val movement = (motion(dy,directions >> 8) << 8) | motion(dx,directions)
+        directions = movement & 0x8080
+        words(0) = ((buttons | (speed << 4) | 1) << 16) | movement
         dx = 0; dy = 0
       case Scope =>
         val fire = left && (turbo || (lastButtons & 1) == 0)

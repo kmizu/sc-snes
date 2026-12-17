@@ -789,6 +789,34 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(pair(0x4016),List(0,0,0,0,0,0,1,2))
     assertEquals(pair(0x4017),List(0,0,0,1,2,0,0,0))
   }
+  test("SNS-016 sensitivity curves, saturation and retained direction on either port") {
+    for port <- 0 to 1 do
+      val m = new Machine(Cartridge.parse(rom()))
+      val mouse = m.ports(port)
+      mouse.kind = DeviceKind.Mouse
+      def report(x: Int,y: Int,cycle: Boolean = false): Int =
+        mouse.move(x,y)
+        m.write(0x4016,1)
+        if cycle then m.read(0x4016+port)
+        m.write(0x4016,0)
+        (0 until 32).foldLeft(0)((v,_) => (v << 1) | (m.read(0x4016+port) & 1))
+      assertEquals(report(-64,100),0x013fbf)
+      assertEquals(report(0,0),0x010080)
+      assertEquals(report(2,-1),0x018102)
+      assertEquals(report(0,0),0x018000)
+      for (levels,id) <- Seq(Seq(1,2,3,8,10,12,21,21) -> 0x11,Seq(1,4,9,12,20,24,28,28) -> 0x21) do
+        for (mag,i) <- levels.zipWithIndex do
+          assertEquals(report(i+1,-i-1,i == 0),(id << 16) | 0x8000 | mag*257)
+        assertEquals(report(-500,0),(id << 16) | 0x8080 | levels.last)
+      mouse.move(5,0)
+      assertEquals(report(-5,0,true),0x018080)
+      report(-3,-4,true)
+      mouse.move(8,8)
+      mouse.kind = DeviceKind.Empty
+      mouse.kind = DeviceKind.Mouse
+      assertEquals(report(0,0),0x010000)
+  }
+
   test("Auto polling preserves the mouse motion word. Strobe clocks change sensitivity") {
     val m = new Machine(Cartridge.parse(rom()))
     val mouse = m.ports(0)
@@ -799,7 +827,7 @@ class HardwareSuite extends munit.FunSuite:
     m.frame(false)
     assertEquals(m.read(0x4218),0x81)
     def word = (1 to 16).foldLeft(0)((v,_) => (v<<1) | (m.read(0x4016)&1))
-    assertEquals(word,0x17ff)
+    assertEquals(word,0x17bf)
     assertEquals(word,65535)
     for speed <- List(1,2,0) do
       m.write(0x4016,1)

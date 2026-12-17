@@ -119,10 +119,21 @@ object HardwareChecks:
       require((m.wram(25) & 0xcf) == 0x41 && bytes(m,26,3) == "8302ff",report)
       val sensitivity = (m.wram(25) >> 4) & 3
       mouse.left = false
-      mouse.right = true
-      step(m,12)
-      require(((m.wram(25) >> 4) & 3) == (sensitivity+1)%3,"mset sensitivity")
-      println(s"mset port ${port+1} $report")
+      for click <- 1 to 3 do
+        mouse.right = true
+        step(m,12)
+        val level = (sensitivity+click)%3
+        require(((m.wram(25) >> 4) & 3) == level,"mset sensitivity")
+        mouse.right = false
+        for _ <- 1 to 6 do
+          mouse.move(7,-4)
+          m.frame()
+        val expected = Seq("8407ff","8815ff","8c1cff")(level)
+        val motion = bytes(m,26,3)
+        require(motion == expected,s"mset port ${port+1} level $level: $motion != $expected")
+        step(m,4)
+        require(bytes(m,26,3) == "8000ff","mset stationary direction")
+        println(s"mset port ${port+1} level $level $motion")
 
     for (name,hash) <- Seq("colourmath" -> 0xd18390fd,"dizworld" -> 0x2bf2232d,
       "elasticity" -> 0xe5f093f0,"extbgtest" -> 0x7772599b,"palcycle" -> 0xab6a364f,

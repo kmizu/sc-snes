@@ -71,6 +71,8 @@ try {
     if ($HardwareTests) {
         Get-CheckedRomFile 'https://codeload.github.com/SingleStepTests/65816/zip/307c63f5673c8c6b861c52f71ddb89212a227480' 'target/65816.zip' 'A8B8630B03AE4A88766D3D715E47361EA51BD683EFC5C5AADCF9384A30BFDB15'
         $tasks += 'Test / runMain scsnes.CpuChecks'
+        Get-CheckedRomFile 'https://codeload.github.com/SingleStepTests/spc700/zip/67d15f492b2740964abd4efd1229e0ec9c342228' 'target/spc700.zip' '46729B72547226768C5585C61FC6016D702A9D2B6F3D6E9C508FEEE8C5B358AD'
+        $tasks += 'Test / runMain scsnes.SpcChecks'
         $path = Join-Path $romdir 'hardware'
         New-Item -ItemType Directory -Path $path -Force | Out-Null
         $base = 'https://raw.githubusercontent.com/bbbradsmith/SNES_stuff/3143bc8cf2b56dc28c6ffad7fe42fbc0eccb8f85'

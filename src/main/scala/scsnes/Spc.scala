@@ -2,7 +2,7 @@ package scsnes
 
 /** S-SMP ports, timers and SPC700 interpreter. The bootstrap is a separate
   * read overlay. All writes, including the ones under it, go to ARAM. */
-final class Spc(private val bootstrap: Array[Int] = Spc.loader):
+final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flatBus: Bus = null):
   require(bootstrap.length == 64)
   val ram = new Array[Int](65536)
   val dsp = new Dsp(ram)
@@ -11,11 +11,12 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   // DSP echo may overwrite ARAM $00f0-$00ff. The S-SMP's I/O latches
   // remain independent of those bytes, including the two auxiliary ports.
   private var dspAddress, aux0, aux1 = 0
-  private var a, x, y, p, s, debt, extra = 0
+  private[scsnes] var a, x, y, p, s = 0
+  private var debt, extra = 0
   // The IPL overlay is enabled at reset. Fetch its little-endian vector.
   var pc = bootstrap(62) | (bootstrap(63) << 8)
   private var control = 128
-  private var halted = false
+  private var hostIdle, halted = false
   private def has(bit: Int) = (p & bit) != 0
   private def flag(bit: Int, state: Boolean): Unit = p = if state then p | bit else p & ~bit
   private def nz(v: Int, mask: Int = 255): Int =
@@ -27,8 +28,9 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   // The built-in SGB host can hand the SPC700 to a program supplied
   // over SOU_TRN, or leave it idle while servicing N-SPC commands.
   private[scsnes] def startSgbDriver(address: Int): Unit =
-    halted = address < 0
-    if !halted then
+    hostIdle = address < 0
+    halted = false
+    if !hostIdle then
       control = 0
       pc = address & 65535
       s = 0xef
@@ -38,7 +40,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   def run(clocks: Int): Unit =
     debt += clocks
     while debt > 0 do
-      if halted then
+      if hostIdle then
         advance(debt,debt)
         debt = 0
       else debt -= step()
@@ -50,6 +52,12 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   private def timersEnabled = (test & 9) == 8
   private val ticks = Array(1,2,5,10)
   private def spend(count: Int,speed: Int): Unit =
+    if flatBus != null then
+      var i = 0
+      while i < count do
+        flatBus.idle()
+        i += 1
+      return
     val actual = count*ticks(speed)
     waits += actual-count
     advance(actual,count << speed)
@@ -58,6 +66,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
     if elapsed > synced then spend(elapsed-synced,internal)
     elapsed += 1
     synced = elapsed
+    if flatBus != null then return
     val io = (address & 0xfff0) == 0xf0 || (address >= 0xffc0 && (control & 128) != 0)
     spend(1,if io then internal else (test >> 4)&3)
 
@@ -93,6 +102,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   private def read(addr: Int): Int =
     val t = addr & 65535
     access(t)
+    if flatBus != null then return flatBus.read(t)
     t match
       case 240 | 241 | 250 | 251 | 252 => 0
       case 242 => dspAddress
@@ -110,6 +120,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
     val t = addr & 65535
     access(t)
     val v = value & 255
+    if flatBus != null then return flatBus.write(t,v)
     if (test & 6) == 2 then ram(t) = v
     t match
       case 240 => writeTest(v)
@@ -145,24 +156,30 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   private def pop(): Int =
     s = (s+1) & 255
     read(256+s)
-  private def call(dest: Int): Unit =
+  private def pushPc(): Unit =
     push(pc >> 8)
     push(pc)
+  private def call(dest: Int): Unit =
+    elapsed += 1
+    pushPc()
     pc = dest
   private def branch(take: Boolean): Unit =
     val rel = next().toByte
     if take then
       extra = 2
       pc = (pc+rel) & 65535
-  private def addr(mode: Int): Int = mode match
+  private def afterIdle(value: Int): Int =
+    elapsed += 1
+    value
+  private def addr(mode: Int,store: Boolean): Int = mode match
     case 4 => dp(next())
     case 5 => abs()
-    case 6 => elapsed += 1; dp(x)
-    case 7 => elapsed += 1; pair(next()+x)
-    case 20 => elapsed += 1; dp(next()+x)
-    case 21 => elapsed += 1; abs()+x
-    case 22 => elapsed += 1; abs()+y
-    case 23 => elapsed += 1; pair(next())+y
+    case 6 => read(pc); dp(x)
+    case 7 => pair(afterIdle(next())+x)
+    case 20 => dp(afterIdle(next())+x)
+    case 21 => afterIdle(abs())+x
+    case 22 => afterIdle(abs())+y
+    case 23 => if store then afterIdle(pair(next()))+y else pair(afterIdle(next()))+y
   private def alu(kind: Int,l: Int,r: Int): Int = kind match
     case 0 => nz(l | r)
     case 1 => nz(l & r)
@@ -204,20 +221,41 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
     elapsed = 0
     synced = 0
     waits = 0
+    if halted then
+      // SLEEP and STOP keep repeating a program read and an internal
+      // cycle. The host's idle SGB driver has no such bus activity.
+      read(pc)
+      spend(1,test >> 6)
+      return 2+waits
     val op = next()
     val lo = op & 15
     val mode = op & 31
     val kind = op >> 5
     extra = 0
+    // Implied operations read the next program byte without advancing PC.
+    op match
+      case 0x00 | 0x1c | 0x1d | 0x20 | 0x3c | 0x3d | 0x40 | 0x5c | 0x5d |
+           0x60 | 0x7c | 0x7d | 0x80 | 0x9c | 0x9d | 0xbc | 0xbd | 0xdc |
+           0xdd | 0xe0 | 0xfc | 0xfd | 0x0d | 0x2d | 0x4d | 0x6d | 0x0f |
+           0x9e | 0x9f | 0xa0 | 0xbe | 0xc0 | 0xdf | 0xed | 0xcf | 0xef | 0xff => read(pc)
+      case 0x6f | 0x7f | 0x8e | 0xae | 0xce | 0xee | 0xfe => read(pc); elapsed += 1
+      case _ => ()
     if lo >= 4 && lo <= 7 then
-      val at = addr(mode)
+      val at = addr(mode,kind == 6)
       if kind == 6 then move(at,a) else a = alu(kind,a,read(at))
-    else if lo == 1 then call(word(0xffde - (op >> 4)*2))
+    else if lo == 1 then
+      read(pc)
+      elapsed += 1
+      pushPc()
+      elapsed += 1
+      pc = word(0xffde - (op >> 4)*2)
     else if lo == 2 || lo == 3 then
       val at = dp(next())
       val mask = 1 << kind
       val v = read(at)
-      if lo == 3 then branch(((v & mask) != 0) == (mode == 3))
+      if lo == 3 then
+        elapsed += 1
+        branch(((v & mask) != 0) == (mode == 3))
       else write(at,if mode == 2 then v | mask else v & ~mask)
     else if mode == 16 then
       val bit = (op >> 6) match
@@ -229,7 +267,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
     else if kind < 6 && (lo == 8 || lo == 9) then
       if mode == 8 then a = alu(kind,a,next())
       else
-        if mode == 25 then elapsed += 1
+        if mode == 25 then read(pc)
         val rhs = if mode == 9 then read(dp(next())) else if mode == 24 then next() else read(dp(y))
         val at = dp(if mode == 25 then x else next())
         val v = alu(kind,read(at),rhs)
@@ -237,8 +275,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
     else if kind < 6 && (lo == 11 || lo == 12) then
       if mode == 28 then a = shift(kind,a)
       else
-        if mode == 27 then elapsed += 1
-        val at = if mode == 12 then abs() else dp(next() + (if mode == 27 then x else 0))
+        val at = if mode == 12 then abs() else if mode == 27 then dp(afterIdle(next())+x) else dp(next())
         write(at,shift(kind,read(at)))
     else if mode == 10 then
       val arg = abs()
@@ -316,8 +353,10 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
         read(at)
         write(at,if op == 14 then b | a else b & ~a)
       case 0x0f =>
-        call(word(0xffde))
+        pushPc()
         push(p)
+        elapsed += 1
+        pc = word(0xffde)
         p = (p | 16) & ~4
       case 0x1e => alu(3,x,read(abs()))
       case 0x3e => alu(3,x,read(dp(next())))
@@ -325,7 +364,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
       case 0x7e => alu(3,y,read(dp(next())))
       case 0xad => alu(3,y,next())
       case 0xc8 => alu(3,x,next())
-      case 0x1f => pc = word(abs()+x)
+      case 0x1f => pc = word(afterIdle(abs())+x)
       case 0x2f => branch(true)
       case 0x3f => call(abs())
       case 0x4f => call(0xff00 | next())
@@ -333,8 +372,8 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
       case 0x6f => pc = pop() | (pop() << 8)
       case 0x7f => p = pop(); pc = pop() | (pop() << 8)
       case 0x2e | 0xde =>
-        if op == 0xde then elapsed += 1
-        branch(a != read(dp(next() + (if op == 0xde then x else 0))))
+        val at = if op == 0xde then afterIdle(next())+x else next()
+        branch(a != afterIdle(read(dp(at))))
       case 0x6e =>
         val t = dp(next())
         val v = (read(t)-1) & 255
@@ -345,20 +384,20 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
         val v = if op == 0xfa then read(dp(next())) else next()
         val at = dp(next())
         if op == 0x8f then move(at,v) else write(at,v)
-      case 0xaf => elapsed += 2; write(dp(x),a); x = (x+1) & 255
-      case 0xbf => elapsed += 1; a = nz(read(dp(x))); x = (x+1) & 255
+      case 0xaf => read(pc); elapsed += 1; write(dp(x),a); x = (x+1) & 255
+      case 0xbf => read(pc); a = nz(read(dp(x))); x = (x+1) & 255
       case 0xc9 => move(abs(),x)
       case 0xcb => move(dp(next()),y)
       case 0xcc => move(abs(),y)
       case 0xd8 => move(dp(next()),x)
-      case 0xd9 => elapsed += 1; move(dp(next()+y),x)
-      case 0xdb => elapsed += 1; move(dp(next()+x),y)
+      case 0xd9 => move(dp(afterIdle(next())+y),x)
+      case 0xdb => move(dp(afterIdle(next())+x),y)
       case 0xe9 => x = nz(read(abs()))
       case 0xeb => y = nz(read(dp(next())))
       case 0xec => y = nz(read(abs()))
       case 0xf8 => x = nz(read(dp(next())))
-      case 0xf9 => elapsed += 1; x = nz(read(dp(next()+y)))
-      case 0xfb => elapsed += 1; y = nz(read(dp(next()+x)))
+      case 0xf9 => x = nz(read(dp(afterIdle(next())+y)))
+      case 0xfb => y = nz(read(dp(afterIdle(next())+x)))
       case 0x9f => a = nz((a >> 4) | (a << 4))
       case 0xcf =>
         val t = a*y

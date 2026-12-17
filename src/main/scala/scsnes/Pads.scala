@@ -5,6 +5,16 @@ import java.nio.file.{Files,Path}
 import java.util.prefs.Preferences
 import javafx.scene.input.KeyCode
 
+object NttKeys:
+  import KeyCode.*
+  private val row = Vector(DIGIT0,DIGIT1,DIGIT2,DIGIT3,DIGIT4,DIGIT5,DIGIT6,DIGIT7,DIGIT8,DIGIT9,
+    K,H,PERIOD,C,END)
+  private val num = Vector(NUMPAD0,NUMPAD1,NUMPAD2,NUMPAD3,NUMPAD4,NUMPAD5,NUMPAD6,NUMPAD7,NUMPAD8,NUMPAD9,
+    MULTIPLY,ADD,DECIMAL,SUBTRACT,DIVIDE)
+  private val bits = (0 to 13).map(i => 0x8000 >> i) :+ 1
+  private val bindings = (row.zip(bits) ++ num.zip(bits)).toMap
+  def key(code: KeyCode): Int = bindings.getOrElse(code,0)
+
 object Buttons:
   // Ordered exactly as shifted out of the physical SNES pad.
   val labels = Vector("B","Y","Select","Start","↑","↓","←","→","A","X","L","R")

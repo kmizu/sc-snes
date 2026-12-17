@@ -1,7 +1,7 @@
 package scsnes
 
 enum DeviceKind:
-  case Pad, Empty, Mouse, Multitap, Scope, Justifier, DualJustifier
+  case Pad, Empty, Mouse, Multitap, Scope, Justifier, DualJustifier, NttKeypad
 
 /** Both serial data lines of a controller port share a clock. The four-way
   * adapter switches clock and data together, retaining the other pair's place. */
@@ -28,6 +28,7 @@ final class ControllerPort(val pads: Array[Int], port: Int):
   private var second = false
   var x, y = -1
   var left, right, pause, turbo = false
+  var keypad = 0
   var secondTrigger, secondStart = false
   private var aimX = 128
   private var aimY = 112
@@ -50,6 +51,7 @@ final class ControllerPort(val pads: Array[Int], port: Int):
     dy += vertical
 
   def release(): Unit =
+    keypad = 0
     left = false; right = false; pause = false
     secondTrigger = false; secondStart = false
     away = true
@@ -78,6 +80,9 @@ final class ControllerPort(val pads: Array[Int], port: Int):
     kind match
       case Empty => words(0) = 0
       case Pad => words(0) = (pads(port) << 16) | 65535
+      case NttKeypad =>
+        // NDK10 reports the regular buttons, ID 0100, then fifteen keys.
+        words(0) = ((pads(port) & 0xfff0) << 16) | 0x40000 | (keypad & 0xfffd)
       case Multitap =>
         var i = 0
         while i < 4 do
@@ -112,7 +117,7 @@ final class ControllerPort(val pads: Array[Int], port: Int):
     else if strobe then kind match
       case Mouse => speed = (speed+1)%3; 0
       case Multitap => 2
-      case Pad => pads(port) >>> 15
+      case Pad | NttKeypad => pads(port) >>> 15
       case _ => 0
     else if kind == Multitap then
       val pair = if (wrio & (64 << port)) != 0 then 0 else 2

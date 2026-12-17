@@ -54,6 +54,7 @@ class Player extends Application:
   private def pointer = devices.indexWhere(k => k == DeviceKind.Mouse || k == DeviceKind.Scope || k == DeviceKind.Justifier || k == DeviceKind.DualJustifier)
   private def configurePorts(): Unit =
     mousePort = -1
+    heldNtt.clear()
     current.foreach { m =>
       for i <- 0 to 1 do
         m.ports(i).release()
@@ -74,6 +75,10 @@ class Player extends Application:
       port.pause = e.isMiddleButtonDown
     }
   private var keys = 0
+  private val heldNtt = scala.collection.mutable.Set.empty[KeyCode]
+  private def clearKeys(): Unit =
+    keys = 0
+    heldNtt.clear()
   private var paused, modal, busy = false
   private var due, savedAt, measured = 0L
   private var frames, fps = 0
@@ -116,9 +121,13 @@ class Player extends Application:
         var updated = false
         while now >= due do
           val dual = m.ports(1).kind == DeviceKind.DualJustifier
+          val keypad = devices.indexOf(DeviceKind.NttKeypad)
+          if keypad >= 0 then
+            m.ports(keypad).keypad = if stage.isFocused then heldNtt.iterator.map(NttKeys.key).foldLeft(0)(_ | _) else 0
+          val keyboardPort = if dual || keypad == 1 then 1 else 0
           for i <- m.pads.indices do
             val pad = usb.flatMap(_.device(i)).fold(0)(_.mask)
-            val mask = if stage.isFocused then Buttons.clean(pad | (if i == (if dual then 1 else 0) then keys else 0)) else 0
+            val mask = if stage.isFocused then Buttons.clean(pad | (if i == keyboardPort then keys else 0)) else 0
             m.pads(i) = m.expansion match
               case sgb: SuperGameBoy => sgb.mapButtons(mask)
               case _ => mask
@@ -206,7 +215,7 @@ class Player extends Application:
   private def suspend(body: => Unit): Unit =
     val was = modal
     modal = true
-    keys = 0
+    clearKeys()
     try body
     finally
       modal = was
@@ -318,7 +327,7 @@ class Player extends Application:
     audio.foreach(_.flush())
     source = None
     paint()
-    keys = 0
+    clearKeys()
     paused = false
     frames = 0; fps = 0; measured = 0; due = 0
     buildMenus()
@@ -355,7 +364,7 @@ class Player extends Application:
 
   private def pause(): Unit = if current.nonEmpty then
     paused = !paused
-    keys = 0
+    clearKeys()
     refresh()
   private def toggleMute(): Unit =
     muted = !muted
@@ -459,6 +468,7 @@ class Player extends Application:
     input.getItems.add(item(tr("コントローラとキー…","Controllers and keys…"),"Ctrl+I")(configure()))
     def deviceName(k: DeviceKind): String = k match
       case DeviceKind.Pad => tr("標準パッド","Gamepad")
+      case DeviceKind.NttKeypad => tr("NTTデータキーパッド","NTT Data Keypad")
       case DeviceKind.Empty => tr("未接続","Disconnected")
       case DeviceKind.Mouse => tr("スーパーファミコンマウス","SNES Mouse")
       case DeviceKind.Multitap => tr("マルチタップ","Multitap")
@@ -474,6 +484,7 @@ class Player extends Application:
         entry.setSelected(k == devices(i))
         entry.setOnAction { _ =>
           devices(i) = k
+          if k == DeviceKind.NttKeypad && devices(1-i) == k then devices(1-i) = DeviceKind.Pad
           val pointing = Set(DeviceKind.Mouse,DeviceKind.Scope,DeviceKind.Justifier,DeviceKind.DualJustifier)
           if pointing(k) && pointing(devices(1-i)) then devices(1-i) = DeviceKind.Pad
           for j <- devices.indices do pref.put("port"+j,devices(j).toString)
@@ -482,6 +493,12 @@ class Player extends Application:
         }
         menu.getItems.add(entry)
       input.getItems.add(menu)
+    if devices.contains(DeviceKind.NttKeypad) then
+      input.getItems.add(item(tr("NTTデータキーパッドの操作…","NTT Data Keypad controls…")) {
+        alert(Alert.AlertType.INFORMATION,deviceName(DeviceKind.NttKeypad),
+          tr("数字 0〜9、K で *、H で #、ピリオドで小数点、C でクリア、End で通信終了。\nテンキーでは *、+、小数点、−、/ が同じ順に対応。Num Lock をオンにしてね。",
+             "Use 0–9, K for *, H for #, period for decimal, C for clear and End to end communication.\nWith Num Lock on, the equivalent keypad keys are *, +, decimal, − and /."))
+      })
     val turbo = new CheckMenuItem(tr("スーパースコープ連射","Super Scope turbo"))
     turbo.setSelected(pref.getBoolean("scopeTurbo",false))
     turbo.setDisable(devices(1) != DeviceKind.Scope)
@@ -669,13 +686,18 @@ class Player extends Application:
     }
     scene.addEventFilter(KeyEvent.KEY_PRESSED, e =>
       val bit = Buttons.key(e.getCode)
-      if current.isDefined && bit != 0 && !e.isControlDown && !e.isAltDown && !menus.getMenus.asScala.exists(_.isShowing) then
+      val ntt = devices.contains(DeviceKind.NttKeypad) && NttKeys.key(e.getCode) != 0
+      if current.isDefined && (bit != 0 || ntt) && !e.isControlDown && !e.isAltDown && !menus.getMenus.asScala.exists(_.isShowing) then
+        if ntt then heldNtt += e.getCode
         keys |= bit
         e.consume()
     )
-    scene.addEventFilter(KeyEvent.KEY_RELEASED,e => keys &= ~Buttons.key(e.getCode))
+    scene.addEventFilter(KeyEvent.KEY_RELEASED,e => {
+      keys &= ~Buttons.key(e.getCode)
+      heldNtt -= e.getCode
+    })
     stage.focusedProperty.addListener { (_,_,_) =>
-      keys = 0
+      clearKeys()
       configurePorts()
       refresh()
     }

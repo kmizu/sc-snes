@@ -331,6 +331,45 @@ class HardwareSuite extends munit.FunSuite:
         assertEquals(clocks.size,if length > 1360 && (dot == 323 || dot == 327) then 6 else 4)
   }
 
+  test("NTT Data Keypad sends the signature, all 15 extra keys and high trailing bits on either port") {
+    import javafx.scene.input.KeyCode.*
+    val bindings = Seq(DIGIT0,DIGIT1,DIGIT2,DIGIT3,DIGIT4,DIGIT5,DIGIT6,DIGIT7,DIGIT8,DIGIT9,K,H,PERIOD,C,END)
+    val keypad = Seq(NUMPAD0,NUMPAD1,NUMPAD2,NUMPAD3,NUMPAD4,NUMPAD5,NUMPAD6,NUMPAD7,NUMPAD8,NUMPAD9,
+      MULTIPLY,ADD,DECIMAL,SUBTRACT,DIVIDE)
+    for port <- 0 to 1 do
+      val m = new Machine(Cartridge.parse(rom()))
+      val p = m.ports(port)
+      p.kind = DeviceKind.NttKeypad
+      m.pads(port) = 0xb45f
+      def read() = m.read(0x4016+port)&3
+      for i <- bindings.indices do
+        p.keypad = NttKeys.key(bindings(i))
+        assertEquals(p.keypad,NttKeys.key(keypad(i)))
+        m.write(0x4016,1)
+        assertEquals(read(),1)
+        m.write(0x4016,0)
+        p.release()
+        val packet = (1 to 32).foldLeft(0)((v,_) => (v<<1) | read())
+        assertEquals(packet,0xb4540000 | (if i == 14 then 1 else 0x8000 >> i))
+        assertEquals(read(),1)
+      assertEquals(p.keypad,0)
+  }
+
+  test("Automatic JOY1/JOY2 polling leaves the NTT extension available to serial reads") {
+    for port <- 0 to 1 do
+      val m = new Machine(Cartridge.parse(rom()))
+      m.ports(port).kind = DeviceKind.NttKeypad
+      m.ports(port).keypad = 0xffff
+      m.pads(port) = 0x8050
+      m.write(0x4200,1)
+      m.frame(false)
+      val address = 0x4218+port*2
+      assertEquals(m.read(address) | (m.read(address+1)<<8),0x8054)
+      assertEquals((1 to 16).foldLeft(0)((v,_) => (v<<1) | (m.read(0x4016+port)&1)),0xfffd)
+      m.ports(port).kind = DeviceKind.Pad
+      assertEquals(m.ports(port).keypad,0)
+  }
+
   test("auto-read strobe, sampling, partial results and 4224-clock busy interval") {
     val pads = Array(0xab50,0xc300,0x2280,0,0,0x7ff0,0,0)
     val ports = Array.tabulate(2)(new ControllerPort(pads,_))

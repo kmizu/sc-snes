@@ -393,6 +393,53 @@ class HardwareSuite extends munit.FunSuite:
     assert(!sa.irq)
     assertEquals(m.read(0x2300),5)
   }
+  test("SA-1 BW-RAM protection follows the packed byte and the writing CPU") {
+    val m = board(0x23,0x35)
+    val s = m.expansion.asInstanceOf[Sa1]
+    m.write(0x2228,0)
+    m.write(0x2226,128)
+    m.write(0x4000ff,0x12)
+    m.write(0x400100,0x34)
+    s.write(0x2225,128)
+    s.write(0x61ff,15)
+    s.write(0x6200,15)
+    assertEquals(m.read(0x4000ff),0x12)
+    assertEquals(m.read(0x400100),0x3f)
+    m.write(0x2226,0)
+    s.write(0x2227,128)
+    s.write(0x223f,128)
+    s.write(0x6003ff,3)
+    m.write(0x60ff,0)
+    assertEquals(m.read(0x4000ff),0xd2)
+  }
+
+  test("SA-1 type 1 DMA snapshots a full planar tile at each tile boundary") {
+    for (d,mode) <- Seq((2,2),(4,1),(8,0)) do
+      val m = board(0x23,0x35)
+      val s = m.expansion.asInstanceOf[Sa1]
+      m.write(0x2226,128)
+      for i <- 0 until 16*d do m.write(0x400000+i,0)
+      m.write(0x400000,1)
+      m.write(0x400000+15*d-1,128)
+      m.write(0x400000+d,2)
+      s.write(0x2230,0xb1)
+      m.write(0x2231,4 | mode)
+      m.write(0x2234,0x40)
+      m.write(0x2236,1)
+      assertEquals(s.readHost(0x400000,true),128)
+      assertEquals(m.read(0x3100+8*d-1),1)
+      m.write(0x400000+15*d-1,0)
+      assertEquals(s.readHost(0x400000+8*d-1,true),1)
+      assertEquals(s.readHost(0x400000+8*d,true),0)
+      assertEquals(s.readHost(0x400001+8*d,true),128)
+      Seq(0,0x80,0,0,0x40,16*d,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.write(0x420b,1)
+      val expected = Vector.tabulate(16*d)(i => if i == 0 || i == 8*d+1 then 128 else 0)
+      assertEquals(m.wram.take(16*d).map(_ & 255).toVector,expected)
+      m.write(0x2231,128)
+      assertEquals(s.readHost(0x400000,true),1)
+  }
+
   test("SA-1 private ports preserve each bus and ignore host bitstream reads") {
     val m = board(0x23,0x35)
     val s = m.expansion.asInstanceOf[Sa1]

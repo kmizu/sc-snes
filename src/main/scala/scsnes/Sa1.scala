@@ -227,23 +227,35 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     flags |= 32
 
   private def depth = 8 >> math.min(2,reg(49) & 3)
-  // Type 1: convert packed BW-RAM pixels as the host DMA reads the stream.
+  // Type 1: a tile boundary refills I-RAM. Later reads use the staged planes.
   private def convertByte(offset: Int): Int =
-    val base = address(50) & 0x3ffff
-    val n = (offset-base) & 0x3ffff
     val d = depth
-    val width = 1 << math.min(5,(reg(49) >> 2) & 7)
-    val tile = n/(8*d)
-    val plane = ((n >> 4) & (d/2-1))*2+(n & 1)
-    val line = (tile/width)*8 + ((n >> 1) & 7)
-    val start = base + (line*width + tile%width)*d
-    var result, x = 0
-    while x < 8 do
-      val bit = x*d + plane
-      result = (result << 1) | ((bwRead(start+bit/8) >> (bit & 7)) & 1)
-      x += 1
-    iram((word(53) + n%(16*d)) & 2047) = result
-    result
+    val size = 8*d
+    val index = offset & (size-1)
+    val dest = word(53)
+    if index == 0 then
+      val base = address(50)
+      val tile = ((offset-base) & (bw.length-1) & 0x3ffff)/size
+      val width = 1 << math.min(5,(reg(49) >> 2) & 7)
+      val start = base + (tile/width)*width*size + (tile%width)*d
+      var y = 0
+      while y < 8 do
+        var packed = 0L
+        var i = 0
+        while i < d do
+          packed |= bwRead(start+y*width*d+i).toLong << (i*8)
+          i += 1
+        var plane = 0
+        while plane < d do
+          var result, x = 0
+          while x < 8 do
+            result = (result << 1) | ((packed >>> (x*d+plane)).toInt & 1)
+            x += 1
+          val pos = dest + (plane/2)*16 + y*2 + (plane & 1)
+          iram(pos & 2047) = result
+          plane += 1
+        y += 1
+    iram((dest+index) & 2047)
   // Type 2: BRF receives alternating groups of eight unpacked pixels.
   private def convertLine(start: Int): Unit =
     val d = depth

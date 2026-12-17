@@ -251,20 +251,32 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
       plane += 1
     row = (row+1) & 15
 
+  private var halfTick = 0
   private def timer(clocks: Int): Unit =
     val t = reg(16)
     val linear = (t & 128) != 0
     val period = if linear then 2048 else 1364
     val end = if linear then 512 else if cart.pal then 312 else 262
     val target = if (t & 1) != 0 then (word(18) & 511)*4 else 0
-    var left = clocks
+    var left = (clocks+halfTick) & ~1
+    halfTick = (clocks+halfTick) & 1
     while left > 0 do
-      val step = math.min(left,period-h)
-      if (t & 3) != 0 && h <= target && h+step > target && ((t & 2) == 0 || v == (word(20) & 511)) then flags |= 64
-      h += step; left -= step
-      if h >= period then
+      // Compare after advancing. A zero target belongs to the new line,
+      // never the start of an arbitrary scheduler slice. On leaving linear
+      // mode the old position may already exceed the shorter scanline.
+      val step = math.min(left,if h >= period then 2 else period-h)
+      val previous = h
+      h += step
+      left -= step
+      val horizontal = target > previous && target <= h && target < period
+      val rollover = h >= period
+      val vertical = (t & 2) != 0
+      val line = word(20) & 511
+      if horizontal && (!vertical || v == line) then flags |= 64
+      if rollover then
         h = 0
-        v = (v+1)%end
+        v = if v+1 >= end then 0 else v+1
+        if (t & 3) != 0 && target == 0 && (!vertical || v == line) then flags |= 64
 
   def run(clocks: Int): Unit =
     execute(clocks)

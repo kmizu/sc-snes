@@ -336,6 +336,42 @@ class HardwareSuite extends munit.FunSuite:
     bytes(0x7fd6) = kind.toByte
     new Machine(Cartridge.parse(bytes))
 
+  test("SA-1 timer compares on reaching a dot, including zero after line rollover") {
+    for (mode,period) <- Seq(0 -> 1364,128 -> 2048); both <- 1 to 3 do
+      val m = board(0x23,0x35)
+      val sa = m.expansion.asInstanceOf[Sa1]
+      m.write(0x2200,64)
+      sa.write(0x2210,mode | both)
+      sa.write(0x2212,5)
+      sa.write(0x2214,1)
+      sa.write(0x2211,0)
+      val target = (if both == 1 then 0 else period) + (if both == 2 then 0 else 20)
+      sa.run(target-2)
+      assertEquals(sa.read(0x2301) & 64,0)
+      sa.run(2)
+      assertEquals(sa.read(0x2301) & 64,64)
+      assertEquals(sa.read(0x2302),if both == 2 then 0 else 5)
+      sa.write(0x220b,64)
+      sa.run(2)
+      assertEquals(sa.read(0x2301) & 64,0)
+  }
+
+  test("SA-1 horizontal zero is not an immediate match on reset or mode change") {
+    val m = board(0x23,0x35)
+    val sa = m.expansion.asInstanceOf[Sa1]
+    m.write(0x2200,64)
+    sa.write(0x2210,129)
+    sa.run(1800)
+    assertEquals(sa.read(0x2301) & 64,0)
+    sa.write(0x2210,1)
+    sa.run(1)
+    assertEquals(sa.read(0x2301) & 64,0)
+    sa.run(1)
+    assertEquals(sa.read(0x2302),0)
+    assertEquals(sa.read(0x2304),1)
+    assertEquals(sa.read(0x2301) & 64,64)
+  }
+
   test("SA-1 reset vector, shared IRAM permissions, IRQ and acknowledgement") {
     val m = board(0x23,0x35)
     val sa = m.expansion.asInstanceOf[Sa1]

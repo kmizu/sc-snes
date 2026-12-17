@@ -71,6 +71,43 @@ class Spc7110Suite extends munit.FunSuite:
     assert(!Cartridge.parse(b).spc7110)
   }
 
+  test("SPC7110 mirrors the final MiB of a 3 MiB data ROM independently of program ROM") {
+    val b = image().padTo(0x400000,0.toByte)
+    for page <- 0 until 3 do b(0x108123+(page << 20)) = (40+page).toByte
+    b(0x3fffff) = 99
+    b(0x300000) = 77
+    val m = new Machine(Cartridge.parse(b))
+    for size <- 2 to 3 do
+      m.write(0x4834,size)
+      for page <- 0 until 8 do
+        m.write(0x4831,page)
+        val expected = if size == 2 && page >= 4 then 0 else 40+math.min(page & 3,2)
+        assertEquals(m.read(0xd08123),expected)
+        send(m,0x4811,0x23,0x81,page << 4)
+        assertEquals(m.read(0x4810),expected)
+      send(m,0x4811,255,255,0x2f)
+      assertEquals(List.fill(2)(m.read(0x4810)),List(99,77))
+  }
+
+  test("SPC7110 directory and compressed stream both resolve through the last data chip") {
+    val b = image().padTo(0x400000,0.toByte)
+    for i <- 0 until 65536 do b(0x300000+i) = sample(i).toByte
+    for mode <- 0 to 2 do
+      val entry = 0x310000+4*mode
+      b(entry) = mode.toByte
+      b(entry+1) = 0x30
+      b(entry+2) = 0
+      b(entry+3) = 0
+    val m = new Machine(Cartridge.parse(b))
+    m.write(0x4834,2)
+    send(m,0x4801,0,0,0x31)
+    for mode <- 0 to 2 do
+      send(m,0x4804,mode,0,0)
+      m.expansion.run(21)
+      val hash = (0 until 4096).foldLeft(0)((h,_) => 31*h+m.read(0x500000))
+      assertEquals(hash,hashes(mode).head)
+  }
+
   test("SPC7110 indirect read prefetch, signed step, adjust updates and pointer wrap") {
     val b = image()
     for i <- 0 to 255 do b(0x100000+i) = i.toByte

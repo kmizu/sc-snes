@@ -31,7 +31,7 @@ final class Spc7110(cart: Cartridge) extends Expansion:
     if dataBytes == 0 || (size < 3 && (addr & 0x400000) != 0) then 0
     else
       val offset = addr & ((mb << size)-1)
-      cart.rom(mb + (offset % dataBytes)) & 255
+      cart.rom(mb + Cartridge.mirror(offset,dataBytes)) & 255
 
   private def mapped(addr: Int): Int =
     val window = (addr >>> 20) & 3

@@ -88,21 +88,8 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
   val id: String = gb.map(_.id).getOrElse(turbo.fold(Cartridge.digest(rom))(_.id))
   private val saves = turbo.fold(if battery && ram.nonEmpty then List((id,0,ram.length)) else Nil)(_.saves)
 
-  // Mirror the last, smaller ROM chip separately on non-power-of-two boards.
-  private def mirror(addr: Int): Int =
-    var a = addr
-    var size = rom.length
-    var base = 0
-    while a >= size do
-      val top = Integer.highestOneBit(a)
-      a -= top
-      if size > top then
-        base += top
-        size -= top
-    base + a
-
   // Some homebrew images omit padding after the last 1 KiB block.
-  private val pages = Array.tabulate(8192)(i => mirror(i << 10))
+  private val pages = Array.tabulate(8192)(i => Cartridge.mirror(i << 10,rom.length))
   def linearRom(offset: Int): Int =
     rom(pages((offset >> 10) & 8191) + (offset & 1023)) & 255
   def readRom(address: Int): Int =
@@ -186,6 +173,19 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
     }
 
 object Cartridge:
+  // Mirror the last, smaller ROM chip separately on non-power-of-two boards.
+  private[scsnes] def mirror(addr: Int,length: Int): Int =
+    var a = addr
+    var size = length
+    var base = 0
+    while a >= size do
+      val top = Integer.highestOneBit(a)
+      a -= top
+      if size > top then
+        base += top
+        size -= top
+    base + a
+
   private[scsnes] def digest(data: Array[Byte]): String =
     java.util.HexFormat.of.formatHex(MessageDigest.getInstance("SHA-256").digest(data))
   import RomFiles.read

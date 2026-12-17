@@ -12,14 +12,14 @@ class StackCyclesSuite extends munit.FunSuite:
       events.append('W')
       ram(addr & 65535) = value
 
-  test("WDM skips its signature without reading the next bank or a device register"):
+  test("WDM fetches its signature in the same program bank across PC wrap"):
     val t = new Trace
     val c = new Cpu(t)
     c.pc = 0xffff
     c.pb = 0x410000
     t.ram(c.pc) = 0x42
     assertEquals(c.step(),2)
-    assertEquals(t.events.toString,"R-")
+    assertEquals(t.events.toString,"RR")
     assertEquals(c.pc,1)
     assertEquals(c.pb,0x410000)
 

@@ -431,10 +431,8 @@ final class Cpu(bus: Bus):
         y = (y+delta) & i
         a = (a-1) & 65535
         if a != 65535 then pc = (pc-3) & 65535
-      case 0x42 =>
-        // WDM skips the signature byte without a valid bus access.
-        pc = (pc+1) & 65535
-        bus.idle()
+      // WDM needs the signature fetch timing on the SNES (test_hdmatiming).
+      case 0x42 => next()
       case 0xcb => waiting = true
       case 0xdb => stopped = true
       case 0xea => ()

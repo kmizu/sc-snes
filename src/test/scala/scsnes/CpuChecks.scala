@@ -93,7 +93,12 @@ object CpuChecks:
               val b = bus.get(j).getAsJsonArray
               val flags = b.get(2).getAsString
               val event = t.events(j)
-              if flags.startsWith("---") then check("idle",event.toInt,-1)
+              // WDM drives the signature address with VPA/VDA clear in
+              // the vectors. SNES bus timing requires a fetch here.
+              if op == 0x42 && j == 1 then
+                require(flags.startsWith("---r") && b.get(1).isJsonNull)
+                check("signature",(event >> 8).toInt,b.get(0).getAsInt << 1)
+              else if flags.startsWith("---") then check("idle",event.toInt,-1)
               else
                 check("address",(event >> 9).toInt,b.get(0).getAsInt)
                 check("write",event.toInt & 256,if flags(3) == 'w' then 256 else 0)

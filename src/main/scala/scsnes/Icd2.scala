@@ -64,7 +64,7 @@ private[scsnes] final class Icd2:
     select = next
   // The optional 256-byte boot ROM performs this exchange itself. When it is
   // absent, present one checksummed block every four LCD frames before $0100.
-  def header(bytes: Array[Byte],block: Int): Unit =
+  def header(bytes: Array[Byte],block: Int): Int =
     packet(0) = 0xf1+block*2
     var sum = 0
     var i = 0
@@ -76,6 +76,7 @@ private[scsnes] final class Icd2:
       i += 1
     packet(1) = sum & 255
     ready = true
+    packet.iterator.map(Integer.bitCount).sum
 
   def read(addr: Int): Int = (addr & 0x780f) match
     case 0x6000 => row | active

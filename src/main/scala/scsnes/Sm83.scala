@@ -243,9 +243,15 @@ private[scsnes] final class Sm83(bus: GbBus):
       repeatFetch = false
       bus.cycle()
       bus.cycle()
-      push(pc)
+      // An upper-byte write to IE can change the selected interrupt.
+      // A lower-byte write to IE comes too late to redirect this dispatch.
+      sp = (sp-1) & 65535
+      write(sp,pc >> 8)
       val bit = Integer.lowestOneBit(bus.pending)
+      sp = (sp-1) & 65535
+      write(sp,pc)
       bus.acknowledge(bit)
+      bus.cycle()
       pc = if bit == 0 then 0 else 0x40 + Integer.numberOfTrailingZeros(bit)*8
     else
       val op = read(pc)

@@ -7,25 +7,32 @@ private[scsnes] final class GbLcd(mem: Array[Int], link: Icd2):
   private val objects = new Array[Int](10)
   private val pixels = new Array[Int](160)
   private val bg = new Array[Int](160)
-  private var mode = 2
+  private var mode = 0
+  private var transferEnd = 252
+  private var compare = false
   private def control = mem(0xff40)
   private def on = control >= 128
-  def vramFree = mode != 3
-  def oamFree = mode < 2
+  private def nextLine = dot == 452 && line < 144
+  def vramFree = mode != 3 && !(mode == 2 && dot == 76)
+  def vramWritable = mode != 3
+  def oamFree = mode < 2 && !nextLine
+  def oamWritable = mode < 2 || (mode == 2 && dot == 76)
   private def status(): Unit =
-    val compare = mem(0xff44) == mem(0xff45)
+    if on then compare = !nextLine && mem(0xff44) == mem(0xff45)
     val flags = mem(0xff41) & 0x78
     mem(0xff41) = flags | 128 | mode | (if compare then 4 else 0)
-    val signal = on && ((compare && (flags & 64) != 0) ||
-      (mode < 3 && (flags & (8 << mode)) != 0))
-    if signal && !stat then mem(0xff0f) |= 2
-    stat = signal
+    if on then
+      val irqMode = if nextLine then 2 else if mode == 3 && dot+4 >= transferEnd then 0 else mode
+      val signal = (compare && (flags & 64) != 0) ||
+        (irqMode < 3 && (flags & (8 << irqMode)) != 0)
+      if signal && !stat then mem(0xff0f) |= 2
+      stat = signal
   def write(a: Int,v: Int): Unit =
     if a == 0xff40 && ((control ^ v) & 128) != 0 then
       dot = 0
       line = 0
       mem(0xff44) = 0
-      mode = if v >= 128 then 2 else 0
+      mode = 0
       windowY = 0
       trigger = false
       if v < 128 then link.blank()
@@ -34,7 +41,11 @@ private[scsnes] final class GbLcd(mem: Array[Int], link: Icd2):
   def cycle(): Unit =
     if on then
       dot += 4
-      if dot == 456 then
+      if nextLine then
+        mem(0xff44) = line+1
+        if line == 143 then mem(0xff0f) |= 1
+        status()
+      else if dot == 456 then
         dot = 0
         line += 1
         if line == 154 then
@@ -42,7 +53,6 @@ private[scsnes] final class GbLcd(mem: Array[Int], link: Icd2):
           windowY = 0
           trigger = false
         mem(0xff44) = line
-        if line == 144 then mem(0xff0f) |= 1
         mode = if line >= 144 then 1 else 2
         status()
       else if line == 153 && dot == 4 then
@@ -52,11 +62,36 @@ private[scsnes] final class GbLcd(mem: Array[Int], link: Icd2):
         if dot == 4 && line == mem(0xff4a) then trigger = true
         if dot == 80 then
           mode = 3
+          transferEnd = 252 + transferDelay()
           status()
-        if dot == 252 then
+        if dot == transferEnd-4 then status()
+        if dot == transferEnd then
           render()
           mode = 0
           status()
+
+  // Mode 3 stalls for fine scroll and the window. Each selected object
+  // needs six fetch dots. The first in a tile also waits for the BG fetcher.
+  private def transferDelay(): Int =
+    val fine = mem(0xff43) & 7
+    var dots = (fine+3) & ~3
+    if (control & 33) == 33 && trigger && mem(0xff4b) < 167 then dots += 6
+    if (control & 2) != 0 then
+      val height = if (control & 4) == 0 then 8 else 16
+      var obj = 0xfe00
+      var count, seen = 0
+      while obj < 0xfea0 && count < 10 do
+        val y = line+16-mem(obj)
+        if y >= 0 && y < height then
+          count += 1
+          val x = mem(obj+1)
+          if x < 168 then
+            val tile = 1 << ((x+fine) >> 3)
+            dots += 6
+            if (seen & tile) == 0 then dots += (5-((x+fine) & 7)).max(0)
+            seen |= tile
+        obj += 4
+    dots & ~3
 
   private def pixel(address: Int,x: Int): Int =
     ((mem(address) >> x) & 1) | (((mem(address+1) >> x) & 1) << 1)

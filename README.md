@@ -15,7 +15,7 @@ Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスー�
 ### スーパーゲームボーイ（試験対応）
 
 - 初代ゲームボーイ用の `.gb` または `.sgb` を開く。ZIP にも対応する。内蔵の自作プログラムは画面中央に 160×144 の映像を 4 階調で表示する。十字キー・A・B・Start・Select は 1P の同名ボタンに対応する。セーブは GB 側の ROM の SHA-256 ごとに分ける。
-- ROM のみ、MBC1、MBC2、MBC3（時計を含む）、MBC5 に対応する。ゲームボーイカラー専用ソフトや特殊な基板は対象外。内蔵プログラムでは SGB 専用の色指定・背景枠・多人数プレイを使えない。
+- ROM のみ、MBC1、MBC1M、MBC2、MBC3（時計を含む）、MBC5 に対応する。ゲームボーイカラー専用ソフトや特殊な基板は対象外。内蔵プログラムでは SGB 専用の色指定・背景枠・多人数プレイを使えない。
 - 実機の SNES 側 BIOS を使う場合は `%USERPROFILE%\.sc-snes\firmware` に `SGB.sfc` または `SGB2.sfc` を置き、GB 側の ROM を開く。両方ある場合は 2 を優先する。GB 側の 256 バイトの起動 ROM は同じフォルダの `SGB.boot.rom` または `SGB2.boot.rom` から読む。ない場合はヘッダの送信を模擬して $0100 から実行する。市販 BIOS との組み合わせは未検証。
 
 ### サテラビュー（試験対応）
@@ -98,7 +98,7 @@ Windows x64、JDK 25、PowerShell 7 を使用。初回は Maven Central から s
 ./build.ps1 -Run -Rom "C:\Games\game.sfc"
 ./build.ps1 -RomTests               # 公開 ROM を取得し SHA-256 検証後に回帰テスト
 ./build.ps1 -ChipTests              # Super FX / SA-1 / DSP-1 の公開テストとデモ
-./build.ps1 -HardwareTests          # SNES_stuff 15 本、NESER 41 本、音源 23 本、SGB 6 本、JavaFX の操作
+./build.ps1 -HardwareTests          # SNES_stuff 15 本、NESER 41 本、音源 23 本、SGB 101 本、JavaFX の操作
 ./ci.ps1                            # Windows 用の CI 一式
 ./build.ps1 -Package                # 単独で起動できる dist/sc-snes.exe
 ./packaging/Test-Standalone.ps1      # Java のない PATH で起動と終了を確認
@@ -120,6 +120,7 @@ sbt が導入済みなら `sbt test` と `sbt run` でも動く。ビルド設�
 | [CPU・IRQ・NMI・HDMA](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100/KungFuFurby-test-ROMs) | 13 本でスタック転送、割り込みの発生・解除、発生時のバス読み出し、タイマー設定変更、HDMA の初期化・同期・通常 DMA との競合を検査。IRQ と NMI のカウンタ記録を各 4,096 バイト照合 |
 | [NESER](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) | 41 本で HDMA による解像度切替、色演算・輝度、Mode 7、スプライト、タイル単位のスクロールを検査。スクロールは起動状態とテスト側で BG3VOFS を 0 に設定した状態を比較 |
 | [BS Demo Memory Pack](https://github.com/Krokodyl/bsdemo-mpack/tree/0ff55cce8f0ca0807bad3911b7fbf9d0dc84f9fe) | BIOS を使わずに `.bs` を起動し、コントローラで時刻を表示。2 月 29 日から 3 月 1 日への切り替わりを検査 |
+| [Mooneye](https://github.com/Gekkio/mooneye-test-suite/tree/443f6e1) | GB 側で SGB 向け 67 本とメモリ切替 28 本を実行し、終了位置と合格を表すレジスタ 6 個の値を照合 |
 | [blargg の GB 診断](https://github.com/retrio/gb-test-roms/tree/c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15) | SGB で CPU、命令時間、メモリアクセス 2 本、HALT、音源の 6 本を実行し、SNES 側の合格画面全体を照合 |
 | [BeagleSatella](https://github.com/hendersa/BeagleSatellaviewTestRom/tree/d3de8564e4c46db83116f7c2926ca61e42b90a77) | コントローラで 2 系統のチャンネル番号を変更し、レジスタと画面に読み戻した値を検査 |
 | [SNES_stuff](https://github.com/bbbradsmith/SNES_stuff) | ctrltest_simple の B / A 入力表示、dizworld の Mode 7、twoship の表示、noise31 の PCM を確認 |

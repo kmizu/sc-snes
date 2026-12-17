@@ -73,6 +73,14 @@ final class GbRtc(clock: Clock):
 private[scsnes] final class GbMapper(media: GbMedia):
   private val kind = media.mapper
   private val rom = media.bytes
+  // MBC1M compilation boards use four 256 KiB sub-ROMs. Look for a
+  // matching logo and a valid secondary header before changing A18 wiring.
+  private val multi = kind == 1 && rom.length == 0x100000 && {
+    val sub = 0x40000
+    val checksum = (0x134 to 0x14c).foldLeft(0)((sum,i) => sum-rom(sub+i)-1) & 255
+    checksum == (rom(sub+0x14d) & 255) &&
+      java.util.Arrays.equals(rom,0x104,0x134,rom,sub+0x104,sub+0x134)
+  }
   private val ram = media.ram
   private var enabled = kind == 0
   private var bank = 1
@@ -85,8 +93,8 @@ private[scsnes] final class GbMapper(media: GbMedia):
   private def clockPort = kind == 3 && upper >= 8 && upper <= 12 && latched != null
   def read(addr: Int): Int =
     if addr < 0x8000 then
-      val high = if kind == 1 then upper << 5 else 0
-      val page = if addr >= 0x4000 then high | bank else if mode != 0 then high else 0
+      val high = if multi then upper << 4 else if kind == 1 then upper << 5 else 0
+      val page = if addr >= 0x4000 then high | (if multi then bank & 15 else bank) else if mode != 0 then high else 0
       rom((page*16384+(addr & 16383)) % rom.length) & 255
     else if !enabled then 255
     else if clockPort then latched(upper-8)

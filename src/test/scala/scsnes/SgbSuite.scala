@@ -210,7 +210,12 @@ class SgbSuite extends munit.FunSuite:
     g.write(0xff40,0)
     for i <- 0 until 160 do g.write(0xc000+i,i)
     g.write(0xff46,0xc0)
-    for i <- 0 to 160 do g.cycle()
+    g.cycle()
+    assertEquals(g.read(0xfe00),0)
+    for i <- 1 to 160 do
+      g.cycle()
+      assertEquals(g.read(0xfe00),255)
+    g.cycle()
     for i <- 0 until 160 do assertEquals(g.read(0xfe00+i),i)
   }
 

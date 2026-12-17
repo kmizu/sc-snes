@@ -22,6 +22,7 @@ private[scsnes] final class SuperGameBoy(media: GbMedia,pal: Boolean) extends Ex
   private var control = 0
   private var phase = 0L
   private var block = 0
+  private var entry = 0L
   private var bridge = new Icd2
   var gb = new GameBoy(media,bridge)
   def irq = false
@@ -35,6 +36,7 @@ private[scsnes] final class SuperGameBoy(media: GbMedia,pal: Boolean) extends Ex
           gb = new GameBoy(media,bridge)
           phase = 0
           block = if media.boot.isDefined then 6 else 0
+          entry = 0
         control = v
       bridge.write(addr,v)
   def run(clocks: Int): Unit =
@@ -43,9 +45,13 @@ private[scsnes] final class SuperGameBoy(media: GbMedia,pal: Boolean) extends Ex
       val period = rates(control & 3).toLong*master
       while phase >= 4*period do
         val start = gb.clocks
-        if block < 6 || (media.boot.isEmpty && start < 25L*70224) then
+        if block < 6 || start < entry then
           if block < 6 && start >= (1L+4*block)*70224 then
-            bridge.header(media.bytes,block)
+            val ones = bridge.header(media.bytes,block)
+            // A set bit takes one fewer M-cycle to transmit. Approximate
+            // the first five VBlank waits as aligned. The final packet's
+            // phase is calibrated from the two Mooneye SGB DIV traces.
+            if block == 5 then entry = (25L*70224 & ~65535L) + 0xd8c4 - 4*ones
             block += 1
           gb.cycle()
         else gb.cpu.step()

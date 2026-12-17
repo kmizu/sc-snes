@@ -72,7 +72,9 @@ try {
             Get-CheckedRomFile "$base/$relative" "$path/$($relative.Replace('/','-'))" $hash
         }
         Get-CheckedRomFile 'https://codeload.github.com/SingleStepTests/sm83/zip/f9c30210245dd691661db39f5ace022c465ecc2f' "$path/sm83.zip" '0A492D69B69CFF0D440C9F795A6528C9374A4B771465FBBF42606C98492AB2F2'
+        Get-CheckedRomFile 'https://gekkio.fi/files/mooneye-test-suite/mts-20240926-1737-443f6e1/mts-20240926-1737-443f6e1.zip' "$path/mooneye.zip" '5CF50314CD3D42EC8F423B0A71B9AB6DBFAD2386D8D88F03687AF1B5B5BABA71'
         $tasks += 'Test / runMain scsnes.Sm83Checks'
+        $tasks += 'Test / runMain scsnes.MooneyeChecks'
         $tasks += 'Test / runMain scsnes.SgbChecks'
         $path = Join-Path $romdir 'ppu'
         New-Item -ItemType Directory -Path $path -Force | Out-Null

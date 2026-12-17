@@ -529,7 +529,8 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       sliceStart = next
 
   def frame(render: Boolean = true): Unit =
-    video = render
+    // A skipped field is still half of the next interlaced picture.
+    video = render || ppu.interlacedTiming
     running = true
     line = 0
     apu.dsp.samples = 0

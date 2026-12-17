@@ -1386,6 +1386,25 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(left(7),0)
     assertEquals(dsp.pcm(15),0.toByte)
   }
+  test("Skipped interlaced fields still supply the opposite rows for every background mode") {
+    for mode <- 0 until 8; pal <- Seq(false,true) do
+      val m = new Machine(Cartridge.parse(rom(pal=pal)))
+      val p = m.ppu
+      m.write(0x2100,15)
+      m.write(0x2105,mode)
+      m.write(0x2133,if pal then 5 else 1)
+      p.palette(0) = 31
+      m.frame()
+      p.palette(0) = 31 << 5
+      m.frame(false)
+      p.palette(0) = 31 << 10
+      m.frame()
+      assertEquals((p.width,p.rows),(512,if pal then 478 else 448))
+      for row <- 0 until p.rows do
+        val expected = if row%2 == 0 then 0xff0000ff else 0xff00ff00
+        assertEquals(p.pixels(512*row+511),expected,s"mode=$mode pal=$pal row=$row")
+  }
+
   test("NTSC short line and interlaced NTSC/PAL field timing independent of background mode") {
     for pal <- Seq(false,true); interlace <- Seq(false,true) do
       val m = new Machine(Cartridge.parse(rom(pal=pal)))

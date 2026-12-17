@@ -32,7 +32,9 @@ final class Ppu(pal: Boolean):
   def width: Int = if wideFrame then 512 else 256
   def interlacedTiming: Boolean = (r(51) & 1) != 0
   def oddField: Boolean = field != 0
-  def interlace: Boolean = hires && interlacedTiming
+  // Only modes 5/6 select alternate BG source rows. All modes can
+  // change palette, objects or tile data between interlaced fields.
+  private def interlacedBackground: Boolean = hires && interlacedTiming
   private var renderedHeight = 0
   def rows: Int =
     val visible = if renderedHeight == 0 then height else renderedHeight
@@ -46,6 +48,13 @@ final class Ppu(pal: Boolean):
   def beginFrame(): Unit =
     mosaicStart = 0
     wideFrame = false
+    // A later overscan field can reveal rows left over from an older
+    // field of the same parity. Clear only the rows that were not scanned.
+    if tallFrame && renderedHeight == 224 then
+      var row = 448+field
+      while row < 478 do
+        java.util.Arrays.fill(woven,row*512,(row+1)*512,0xff000000)
+        row += 2
     previousTall = tallFrame
     tallFrame = false
     renderedHeight = 0
@@ -219,7 +228,7 @@ final class Ppu(pal: Boolean):
     val grouped = (r(6) & (1 << bg)) != 0
     val mosaic = if grouped then (1+(r(6) >> 4)) * (if high then 2 else 1) else 1
     val row = if grouped then mosaicRow(line) else line
-    val y = row * (if interlace then 2 else 1) + (if interlace && !grouped then field else 0) + 1
+    val y = row * (if interlacedBackground then 2 else 1) + (if interlacedBackground && !grouped then field else 0) + 1
     val stride = if lineWidth == 512 && !high then 2 else 1
     val off = mode == 2 || mode == 4 || mode == 6
     val scale = if high then 2 else 1
@@ -368,7 +377,8 @@ final class Ppu(pal: Boolean):
   private def span(line: Int,left: Int,right: Int,render: Boolean,fetch: Boolean): Unit =
     if render then renderedHeight = height
     val high = lineWidth == 512
-    if render && !wideFrame && high then
+    // Both parities share a 512-dot surface, even if only one uses hires.
+    if render && !wideFrame && (high || interlacedTiming) then
       wideFrame = true
       var y = 0
       while y < line do
@@ -378,7 +388,7 @@ final class Ppu(pal: Boolean):
     // Once a field contains interlaced video, every subsequent segment
     // belongs to that same parity, even if HDMA switches back to low res.
     // Width promotion above has already expanded the prefix to 512 dots.
-    if render && interlace && !tallFrame then
+    if render && interlacedTiming && !tallFrame then
       if !previousTall then java.util.Arrays.fill(woven,0xff000000)
       var y = 0
       while y < line do

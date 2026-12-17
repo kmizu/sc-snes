@@ -51,8 +51,34 @@ class RasterSuite extends munit.FunSuite:
       for y <- 1 to lines do p.finish(y,true)
       p.write(51,overscan ^ 4)
       p.write(5,0)
-      assertEquals(p.rows,if mode == 0 then lines else lines*2)
-      assertEquals(p.width,if mode == 0 then 256 else 512)
+      assertEquals(p.rows,lines*2)
+      assertEquals(p.width,512)
+
+  test("Interlaced low resolution repeats background rows but retains field-specific palette changes"):
+    val p = display()
+    bg(p)
+    p.write(51,1)
+    p.vram(1) = 0x80
+    p.vram(2) = 0x40
+    p.finish(1,true)
+    p.beginFrame()
+    p.palette(1) = 31 << 5
+    p.finish(1,true)
+    assertEquals(p.pixels.take(4).toList,List(blue,blue,red,red))
+    assertEquals(p.pixels.slice(512,516).toList,List(0xff00ff00,0xff00ff00,red,red))
+
+  test("Returning to overscan does not expose stale lines from two fields ago"):
+    val p = display()
+    p.write(5,5)
+    for n <- 0 to 3 do
+      if n > 0 then p.beginFrame()
+      p.write(51,if n == 2 then 1 else 5)
+      for line <- 1 to p.height do p.finish(line,true)
+    assertEquals(p.rows,478)
+    assertEquals(p.pixels(446*512),red)
+    assertEquals(p.pixels(448*512),black)
+    assertEquals(p.pixels(476*512),black)
+    assertEquals(p.pixels(477*512),red)
 
   test("Mixed interlace preserves both fields and the prefix across BGMODE changes"):
     for mode <- Seq(5,6) do

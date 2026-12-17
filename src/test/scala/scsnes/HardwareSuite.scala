@@ -530,6 +530,56 @@ class HardwareSuite extends munit.FunSuite:
     bytes(0x7fd6) = kind.toByte
     new Machine(Cartridge.parse(bytes))
 
+  test("DMA defers IRQ and NMI polling for the first resumed CPU cycle only") {
+    for nmi <- Seq(false,true); short <- Seq(true,false) do
+      val b = rom()
+      // DMA starts after fetching INX (two cycles) or LDA dp (three).
+      // Only INX has its last cycle immediately on return from DMA.
+      val first = if short then Seq(0xe8) else Seq(0xa5,0x20)
+      val code = Seq(0x58,0xa9,1,0x8d,0x0b,0x42) ++ first ++ Seq(0xe8,0xdb)
+      code.zipWithIndex.foreach((v,i) => b(i) = v.toByte)
+      val vector = if nmi then 0x7ffa else 0x7ffe
+      b(vector) = 0x40
+      b(vector+1) = 0x80.toByte
+      b(0x40) = 0xc8.toByte // INY, STP
+      b(0x41) = 0xdb.toByte
+      val m = new Machine(Cartridge.parse(b))
+      val count = if nmi then 40000 else 256
+      Seq(8,0,0,0,0x7e,count & 255,count >> 8).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.write(0x4207,160)
+      m.write(0x4208,0)
+      m.write(0x4200,if nmi then 128 else 16)
+      m.frame(false)
+      val label = s"nmi=$nmi short=$short"
+      assertEquals(m.cpu.y,1,label)
+      assertEquals(m.cpu.x,if short then 2 else 0,label)
+      assertEquals(m.read(0x1fe),8,label)
+      assertEquals(m.read(0x1ff),128,label)
+  }
+
+  test("HDMA interrupting INX delays the timer IRQ until the following INX") {
+    val b = rom()
+    b(0) = 0x58 // CLI followed by two-cycle INX instructions
+    java.util.Arrays.fill(b,1,100,0xe8.toByte)
+    b(0x7ffe) = 0x70
+    b(0x7fff) = 0x80.toByte
+    b(0x70) = 0xdb.toByte
+    val m = new Machine(Cartridge.parse(b))
+    m.wram(0x100) = 1
+    m.wram(0x101) = 15
+    Seq(0,0,0,1,0x7e).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+    m.write(0x420c,1)
+    m.write(0x4207,22) // H=278, during the first transfer
+    m.write(0x4208,1)
+    m.write(0x4200,16)
+    m.frame(false)
+    // Fetch 61 starts at 186 + 24 (setup) + 40 (refresh) + 61*14 = 1104.
+    // Its idle cycle resumes after HDMA. Fetch 62 precedes the IRQ handler.
+    assertEquals(m.cpu.x,62)
+    assertEquals(m.read(0x1fe),63)
+    assertEquals(m.cpu.pc,0x8071)
+  }
+
   test("5A22 samples Super FX IRQ before the final SFR read acknowledges it") {
     val b = rom()
     b(0x7fd6) = 0x13

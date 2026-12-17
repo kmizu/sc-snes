@@ -142,6 +142,9 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     else hRequest = Int.MaxValue
 
   private def arbitrate(speed: Int): Unit =
+    // DMA can suspend an instruction after its opcode fetch. Inhibit
+    // interrupt polling only on the bus cycle that regains ownership.
+    var regained = resume
     if resume then
       stall(speed-dmaTime%speed)
       resume = false
@@ -157,6 +160,8 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
         horizontal(setupH)
         completedH()
         stall(speed-(waitClocks-before)%speed)
+        regained = true
+    if regained then lockAt = cycleTime
 
   override def idle(): Unit =
     arbitrate(6)

@@ -9,6 +9,8 @@ videos/
 *.sfc
 *.smc
 *.fig
+*.st
+stbios.bin
 *.srm
 *.rtc
 *.rom

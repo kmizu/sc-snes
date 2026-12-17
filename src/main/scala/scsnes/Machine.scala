@@ -87,6 +87,7 @@ final class Machine(val cart: Cartridge) extends Bus:
       else if bank == 126 || bank == 127 then wram(addr & 131071) & 255
       else if (bank & 64) == 0 && lo < 0x6000 then
         if lo < 0x2000 then wram(lo) & 255 else readIO(lo)
+      else if cart.turbo.nonEmpty then cart.turbo.get.read(addr,busValue)
       else
         val index = cart.ramIndex(bank,lo)
         if index >= 0 then cart.ram(index) & 255

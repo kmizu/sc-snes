@@ -45,6 +45,7 @@ class Player extends Application:
   private[scsnes] def usbReady: Boolean = usb.nonEmpty
   private var current: Option[Machine] = None
   private var path: Option[Path] = None
+  private var slotB: Option[Path] = None
   private var snapshot = Array.emptyByteArray
   private val devices = Array.tabulate(2)(i =>
     DeviceKind.values.find(_.toString == pref.get("port"+i,"Pad")).getOrElse(DeviceKind.Pad))
@@ -204,18 +205,24 @@ class Player extends Application:
     e.printStackTrace()
     alert(Alert.AlertType.ERROR,heading,Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
 
-  private def choose(): Unit = suspend {
+  private def choose(pair: Boolean = false): Unit = suspend {
     val fc = new FileChooser
-    fc.setTitle(tr("ROMを開く","Open ROM"))
-    fc.getExtensionFilters.add(new FileChooser.ExtensionFilter("SNES ROM","*.sfc","*.smc","*.fig","*.zip"))
+    fc.setTitle(if pair then tr("スーファミターボ  ·  スロットA","Sufami Turbo  ·  Slot A") else tr("ROMを開く","Open ROM"))
+    fc.getExtensionFilters.add(new FileChooser.ExtensionFilter("SNES ROM","*.sfc","*.smc","*.fig","*.st","*.zip"))
     val dir = Path.of(pref.get("dir",sys.props("user.home")))
     if Files.isDirectory(dir) then fc.setInitialDirectory(dir.toFile)
-    Option(fc.showOpenDialog(stage)).foreach(f => load(f.toPath))
+    Option(fc.showOpenDialog(stage)).foreach { f =>
+      if pair then
+        fc.setTitle(tr("スーファミターボ  ·  スロットB","Sufami Turbo  ·  Slot B"))
+        fc.setInitialDirectory(f.getParentFile)
+        Option(fc.showOpenDialog(stage)).foreach(b => load(f.toPath,Some(b.toPath)))
+      else load(f.toPath)
+    }
   }
 
-  private def load(file: Path): Unit =
+  private def load(file: Path,second: Option[Path] = None): Unit =
     try
-      val cart = Cartridge.load(file)
+      val cart = second.fold(Cartridge.load(file))(b => Cartridge.pair(file,b))
       if !cart.supported && cart.necBoard.nonEmpty then
         val name = cart.necBoard.get.file
         val folder = NecFirmware.home
@@ -235,11 +242,19 @@ class Player extends Application:
       current = Some(machine)
       snapshot = cart.ram.clone()
       path = Some(file.toAbsolutePath)
-      val recent = (path.get.toString +: history.filterNot(_ == path.get.toString)).take(6)
-      recent.zipWithIndex.foreach((s,i) => pref.put("recent"+i,s))
+      slotB = second
+      val entry = (path.get.toString,second.fold("")(_.toAbsolutePath.toString))
+      val recent = (entry +: history.filterNot(_ == entry)).take(6)
+      recent.zipWithIndex.foreach { case ((a,b),i) =>
+        pref.put("recent"+i,a)
+        pref.put("recentB"+i,b)
+      }
       pref.put("dir",path.get.getParent.toString)
       startGame()
     catch
+      case e: SufamiTurbo.MissingBios =>
+        alert(Alert.AlertType.WARNING,tr("スーファミターボのBIOSが必要","Sufami Turbo BIOS required"),
+          tr("手元の256 KiBのBIOSを次の場所に置いて、もう一度開いてな。","Place your 256 KiB BIOS here and reopen the ROM.") + s"\n\n${e.path}")
       case NonFatal(e) => problem(tr("ROMやセーブデータを読み書きできなかったよ","Could not open ROM or access save data"),e)
 
   private def startGame(): Unit =
@@ -266,6 +281,7 @@ class Player extends Application:
       save()
       current = None
       path = None
+      slotB = None
       source = None
       paint()
       audio.foreach(_.flush())
@@ -283,7 +299,7 @@ class Player extends Application:
     audio.foreach(_.flush())
     refresh()
 
-  private def history = (0 until 6).map(i => pref.get("recent"+i,"")).filter(_.nonEmpty)
+  private def history = (0 until 6).map(i => (pref.get("recent"+i,""),pref.get("recentB"+i,""))).filter(_._1.nonEmpty)
   private def item(text: String,shortcut: String = "")(action: => Unit): MenuItem =
     val m = new MenuItem(text)
     if shortcut.nonEmpty then m.setAccelerator(javafx.scene.input.KeyCombination.valueOf(shortcut))
@@ -293,9 +309,10 @@ class Player extends Application:
     menus.getMenus.asScala.foreach(_.getItems.clear())
     val file = new Menu(tr("ファイル","File"))
     val recent = new Menu(tr("最近開いたROM","Recent ROMs"))
-    history.foreach { entry =>
+    history.foreach { (entry,b) =>
       val f = Path.of(entry)
-      val it = item(f.getFileName.toString) { load(f) }
+      val second = Option.when(b.nonEmpty)(Path.of(b))
+      val it = item(f.getFileName.toString + second.fold("")(s => " + "+s.getFileName)) { load(f,second) }
       it.setMnemonicParsing(false)
       recent.getItems.add(it)
     }
@@ -303,6 +320,7 @@ class Player extends Application:
     unloadItem.setText(tr("ROMを閉じる","Close ROM"))
     unloadItem.setOnAction(_ => unload())
     file.getItems.addAll(item(tr("ROMを開く…","Open ROM…"),"Ctrl+O")(choose()),recent,unloadItem,
+      item(tr("スーファミターボを2本開く…","Open Sufami Turbo pair…"))(choose(true)),
       new SeparatorMenuItem,item(tr("終了","Quit"),"Ctrl+Q")(stage.close()))
     val game = new Menu(tr("ゲーム","Game"))
     pauseItem.setOnAction(_ => pause())
@@ -389,9 +407,10 @@ class Player extends Application:
     pauseItem.setText(if paused then tr("再開","Resume") else tr("一時停止","Pause"))
     overlay.setText(tr("一時停止","Paused"))
     open.setText(tr("▶   ROMを開く","▶   Open ROM"))
-    hint.setText(tr("ここにROMをドロップ   ·   SFC / SMC / FIG / ZIP","Drop a ROM here   ·   SFC / SMC / FIG / ZIP"))
+    hint.setText(tr("ここにROMをドロップ   ·   SFC / SMC / FIG / ST / ZIP","Drop a ROM here   ·   SFC / SMC / FIG / ST / ZIP"))
     state.setText(if idle then tr("●  待機中","●  Ready") else if paused || (autoPause && !stage.isFocused) then tr("Ⅱ  一時停止","Ⅱ  Paused") else tr("●  実行中","●  Playing"))
-    stage.setTitle(path.fold("sc-snes")(f => s"${f.getFileName}   —   sc-snes"))
+    val pair = slotB.fold("")(b => " + "+b.getFileName)
+    stage.setTitle(path.fold("sc-snes")(f => s"${f.getFileName}$pair   —   sc-snes"))
     details.setText(current.fold("") { m =>
       val region = if m.cart.pal then "PAL" else "NTSC"
       val sound = if muted then tr("  ·  ミュート","  ·  Muted") else if audio.isEmpty then tr("  ·  音声出力なし","  ·  No audio") else ""
@@ -545,7 +564,8 @@ class Player extends Application:
     refresh()
     stage.show()
     timer.start()
-    getParameters.getRaw.asScala.headOption.foreach(s => load(Path.of(s)))
+    val args = getParameters.getRaw.asScala
+    args.headOption.foreach(s => load(Path.of(s),args.lift(1).map(b => Path.of(b))))
 
   override def stop(): Unit =
     timer.stop()

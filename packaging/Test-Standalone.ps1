@@ -1,5 +1,5 @@
 # Run from PowerShell 7 after build.ps1 -Package. Pass -Rom to test file opening too.
-param([string]$Rom)
+param([string]$Rom,[switch]$Turbo)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $test = Join-Path $root ('target/standalone-test-' + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -18,7 +18,29 @@ try {
     $env:JAVA_TOOL_OPTIONS = $null
     $env:TMP = $env:TEMP = $temp
     $options = @{ FilePath = $exe; WorkingDirectory = $empty; PassThru = $true; WindowStyle = 'Hidden' }
-    if ($Rom) {
+    if ($Turbo) {
+        # Synthetic base jumps into slot A, which loops in place. The title
+        # includes slot B only after both arguments reach the packaged player.
+        function New-TurboImage([string]$Name,[int]$Size) {
+            $bytes = [byte[]]::new($Size)
+            [Text.Encoding]::ASCII.GetBytes('BANDAI SFC-ADX').CopyTo($bytes,0)
+            [Text.Encoding]::ASCII.GetBytes($Name).CopyTo($bytes,16)
+            $bytes[0x36] = $Size / 128KB
+            return ,$bytes
+        }
+        $base = New-TurboImage 'SFC-ADX BACKUP' 256KB
+        $base[0x7ffd] = 0x81
+        ([byte[]](0x5c,0,0x81,0x20)).CopyTo($base,0x100)
+        $a = New-TurboImage 'A' 512KB
+        ([byte[]](0x80,0xfe)).CopyTo($a,0x100)
+        $b = New-TurboImage 'B' 512KB
+        [IO.File]::WriteAllBytes("$test/stbios.bin",$base)
+        [IO.File]::WriteAllBytes("$test/slot A.st",$a)
+        [IO.File]::WriteAllBytes("$test/slot B.st",$b)
+        $file = 'slot A.st + slot B.st'
+        $options.ArgumentList = '"'+$test+'/slot A.st" "'+$test+'/slot B.st"'
+        $env:JAVA_TOOL_OPTIONS = '-Dscsnes.prefs=sc-snes-tests/turbo -Dscsnes.saves=test-saves "-Dscsnes.firmware='+$test+'"'
+    } elseif ($Rom) {
         $file = Split-Path -Leaf $Rom
         $options.ArgumentList = '"' + (Resolve-Path -LiteralPath $Rom).Path + '"'
         $env:JAVA_TOOL_OPTIONS = '-Dscsnes.prefs=sc-snes-tests/single -Dscsnes.saves=test-saves'
@@ -30,7 +52,7 @@ try {
         Start-Sleep -Milliseconds 200
         $window = Get-Process -Name sc-snes -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -like "$temp\sc-snes-*\sc-snes.exe" -and
-                $_.MainWindowTitle -like $(if ($Rom) { "$file*sc-snes" } else { 'sc-snes' }) } |
+                $_.MainWindowTitle -like $(if ($Rom -or $Turbo) { "$file*sc-snes" } else { 'sc-snes' }) } |
             Select-Object -First 1
         if ($window) { break }
     }

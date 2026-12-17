@@ -37,6 +37,9 @@ internal static class Standalone
             if (args.Length > 0)
                 start.Arguments = "\"" + Path.GetFullPath(args[0]) + "\"";
 
+            if (args.Length > 1)
+                start.Arguments += " \"" + Path.GetFullPath(args[1]) + "\"";
+
             using (var child = Process.Start(start))
             {
                 child.WaitForExit();

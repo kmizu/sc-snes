@@ -20,13 +20,14 @@
 | CX4 | 65C816 から HG51B を起動。24 ビット演算、48 ビット積、分岐とページ呼び出し、割り込み、DMA、キャッシュ、演算テーブル全体の SHA-256 | 実ゲーム、ROM のバス競合、キャッシュ境界、演算と割り込みのタイミング |
 | SPC7110 / RTC-4513 | 3 モード各 4 本の人工入力を 4 KiB ずつ検査。データ ROM、符号付きステップ、行指定、DMA、乗除算、合成した CPU プログラムからの状態監視。時計の停止、丸め、12 時間表示、うるう日、保存と復元 | 実ゲーム、処理時間と同時実行の精度、時計の発振と割り込み、無効な BCD 日付 |
 | OBC1 / S-RTC | スプライト属性の詰め込み、作業領域切替、時刻の読み書き、うるう日と再起動後の復元 | 実ゲーム、無効な日時、時計の発振誤差や PC の時刻変更 |
+| スーファミターボ | 合成 BIOS から 65C816 が A を起動して B を読み、両方の SRAM に書き込む。単独・結合・ZIP・入れ替え・同一タイトルのセーブ分離と EXE への 2 本指定 | 実 BIOS と市販ミニカセットの組み合わせは未検証。BIOS 単体の起動は対象外 |
 | Windows 配布版 | 日英切替、ポーズ、コントローラ画面。Java が PATH にない状態で単体 EXE を起動、公開 ROM の指定起動と終了、展開先の削除 | 実機の画面・スピーカー・USB の確認は手動 |
 
-DSP-3 / 4 と ST010 / 011 は対応するファームウェアが必要。未対応の例には ST018、サテラビュー、スーファミターボ、スーパーゲームボーイがある。
+DSP-3 / 4 と ST010 / 011 は対応するファームウェアが必要。未対応の例には ST018、サテラビュー、スーパーゲームボーイがある。
 
 ## 再現手順
 
-Windows x64、PowerShell 7、JDK 25 で `./ci.ps1` を実行する。手元の市販 ROM とセーブは使わない。テスト対象は [HardwareSuite](src/test/scala/scsnes/HardwareSuite.scala)、[NecSuite](src/test/scala/scsnes/NecSuite.scala)、[Cx4Suite](src/test/scala/scsnes/Cx4Suite.scala)、[Spc7110Suite](src/test/scala/scsnes/Spc7110Suite.scala)、[RomChecks](src/test/scala/scsnes/RomChecks.scala)、[PpuChecks](src/test/scala/scsnes/PpuChecks.scala)、[HardwareChecks](src/test/scala/scsnes/HardwareChecks.scala)、[ChipChecks](src/test/scala/scsnes/ChipChecks.scala)、[UiProbe](src/test/scala/scsnes/UiProbe.scala) と [単体 EXE の検査](packaging/Test-Standalone.ps1) で確認できる。
+Windows x64、PowerShell 7、JDK 25 で `./ci.ps1` を実行する。手元の市販 ROM とセーブは使わない。テスト対象は [HardwareSuite](src/test/scala/scsnes/HardwareSuite.scala)、[SufamiSuite](src/test/scala/scsnes/SufamiSuite.scala)、[NecSuite](src/test/scala/scsnes/NecSuite.scala)、[Cx4Suite](src/test/scala/scsnes/Cx4Suite.scala)、[Spc7110Suite](src/test/scala/scsnes/Spc7110Suite.scala)、[RomChecks](src/test/scala/scsnes/RomChecks.scala)、[PpuChecks](src/test/scala/scsnes/PpuChecks.scala)、[HardwareChecks](src/test/scala/scsnes/HardwareChecks.scala)、[ChipChecks](src/test/scala/scsnes/ChipChecks.scala)、[UiProbe](src/test/scala/scsnes/UiProbe.scala) と [単体 EXE の検査](packaging/Test-Standalone.ps1) で確認できる。
 
 [NESER の公開 ROM](https://github.com/rmstdope/snes-test-roms/tree/17b401c2695b54f2dff35e0bca6995217181f100) 41 本はテスト用の絵柄とレジスタ設定を基に期待値を計算する。解像度切替は 100 行目の境界を含む全画素、色演算は各色の組み合わせ、スプライトは表示範囲・重なり・折り返しなどを検査する。画面の縦方向は非インターレース時に 224 行で比較する。
 

@@ -5,10 +5,12 @@ Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスー�
 ## 起動
 
 1. Windows 10 / 11 x64 で `sc-snes.exe` だけを好きなフォルダに置いてダブルクリックする。インストール、手動での展開、Java の事前準備は不要。
-2. 「ROMを開く」かドラッグ＆ドロップで `.sfc`、`.smc`、`.fig`、`.zip` を指定する。ZIP 内は最初に見つかった対応ファイルを使う。コマンドラインからは `sc-snes.exe "C:\Games\game.sfc"` でも起動できる。
+2. 「ROMを開く」かドラッグ＆ドロップで `.sfc`、`.smc`、`.fig`、`.st`、`.zip` を指定する。ZIP 内は最初に見つかった対応ファイルを使う。コマンドラインからは `sc-snes.exe "C:\Games\game.sfc"` でも起動できる。
 3. 初回は OS の言語が日本語なら日本語、それ以外は英語。「言語 / Language」からいつでも変更できる。
 
 起動中は同梱ランタイムなどを `%TEMP%\sc-snes-<ランダムなID>` に一時展開する（約 130 MB）。通常終了時にこの一時フォルダを削除する。EXE の隣にファイルを作る必要はない。セーブデータと設定は別に保持される。
+
+スーファミターボは 256 KiB の BIOS を手元で用意し、`%USERPROFILE%\.sc-snes\firmware\stbios.bin` に置く。1 本なら通常の「ROMを開く」を使う。2 本なら「ファイル」→「スーファミターボを2本開く…」で A、B の順に選ぶか、`sc-snes.exe "A.st" "B.st"` を実行する。先頭 1 MiB が BIOS とそのミラーで、続いて A、オフセット 2 MiB から B が入った結合イメージも読める。セーブはミニカセットごとに分ける。同じ内容の 2 本を使う場合のみ、B のファイル名を `<SHA-256>.p2.srm` にする。
 
 すぐに試せる公開作品に [Space Rescue Squad](https://github.com/undisbeliever/space-rescue-squad/releases/tag/game-jam-v1.1) と [GothicVania](https://github.com/donth77/snes-homebrew/releases/tag/v1.0.0) がある。
 

@@ -26,8 +26,14 @@ private[scsnes] final class SuperGameBoy(media: GbMedia,pal: Boolean,hostApu: Sp
   private var entry = 0L
   private var bridge = new Icd2
   var gb = new GameBoy(media,bridge)
+  private var selection = SgbPalette.Game
+  def palette: SgbPalette = if bridge.host == null then selection else bridge.host.playerPalette
+  def selectPalette(value: SgbPalette): Unit =
+    selection = value
+    if bridge.host != null then bridge.host.playerPalette = value
   def present(ppu: Ppu): Unit =
     if bridge.host != null then bridge.host.present(ppu)
+    else if media.builtinHost && !media.enhanced then selection.applyTo(ppu)
   def audio(clocks: Int): Unit =
     if bridge.host == null then hostApu.run(clocks)
     else bridge.host.sound.run(clocks)
@@ -38,8 +44,10 @@ private[scsnes] final class SuperGameBoy(media: GbMedia,pal: Boolean,hostApu: Sp
     if (addr & 0x40e000) == 0x6000 then
       if (addr & 0x780f) == 0x6003 then
         if v >= 128 && control < 128 then
+          selection = palette
           bridge = new Icd2
           if media.builtinHost && media.enhanced && hostApu != null then bridge.host = new SgbHost(new SgbSound(hostApu),hostRam)
+          if bridge.host != null then bridge.host.playerPalette = selection
           gb = new GameBoy(media,bridge)
           phase = 0
           block = if media.boot.isDefined then 6 else 0

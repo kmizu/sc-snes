@@ -17,6 +17,20 @@ class SgbSuite extends munit.FunSuite:
     bytes(0x149) = size.toByte
     code(bytes,0x100,0x18,0xfe)
     bytes
+  test("Game Boy palette selection survives ICD2 startup and leaves external firmware alone") {
+    for builtin <- Seq(false,true) do
+      val s = new SuperGameBoy(new GbMedia(rom(),builtinHost=builtin),false)
+      val p = new Ppu(false)
+      p.palette(1) = 123
+      s.selectPalette(SgbPalette.Green)
+      s.writeHost(0x6003,128)
+      s.present(p)
+      assertEquals(p.palette(1),if builtin then 0x2b10 else 123)
+      s.selectPalette(SgbPalette.Game)
+      s.present(p)
+      assertEquals(p.palette(1),if builtin then SgbHost.defaultColors(1) else 123)
+  }
+
   private def code(bytes: Array[Byte],at: Int,data: Int*): Unit =
     data.iterator.map(_.toByte).copyToArray(bytes,at)
 

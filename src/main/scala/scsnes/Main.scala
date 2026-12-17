@@ -390,6 +390,27 @@ class Player extends Application:
       resize()
     }
     screen.getItems.addAll(item(tr("全画面","Full screen"),"F11")(stage.setFullScreen(!stage.isFullScreen)),pixel)
+    val palettes = new Menu(tr("スーパーゲームボーイの配色","Super Game Boy palette"))
+    screen.getItems.add(palettes)
+    screen.setOnShowing { _ =>
+      palettes.getItems.clear()
+      val adapter = current.filter(_.cart.gb.exists(_.builtinHost)).map(_.expansion.asInstanceOf[SuperGameBoy])
+      palettes.setVisible(adapter.nonEmpty)
+      adapter.foreach { sgb =>
+        val group = new ToggleGroup
+        for choice <- SgbPalette.values do
+          val label = choice match
+            case SgbPalette.Game => tr("ゲーム指定","Game colors")
+            case SgbPalette.Gray => tr("グレースケール","Grayscale")
+            case SgbPalette.Green => tr("グリーン","Green")
+            case SgbPalette.Amber => tr("アンバー","Amber")
+          val entry = new RadioMenuItem(label)
+          entry.setToggleGroup(group)
+          entry.setSelected(sgb.palette == choice)
+          entry.setOnAction(_ => sgb.selectPalette(choice))
+          palettes.getItems.add(entry)
+      }
+    }
     val input = new Menu(tr("入力","Input"))
     input.getItems.add(item(tr("コントローラとキー…","Controllers and keys…"),"Ctrl+I")(configure()))
     def deviceName(k: DeviceKind): String = k match

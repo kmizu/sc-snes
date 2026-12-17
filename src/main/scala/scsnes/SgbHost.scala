@@ -8,6 +8,8 @@ private[scsnes] final class SgbHost(val sound: SgbSound = null,wram: Array[Byte]
   private val command = new Array[Int](7*16)
   private var length, received, destination = 0
   private var locked = false
+  private var gamePriority = false
+  var playerPalette = SgbPalette.Game
   private val attributes = new Array[Int](360)
   private val colors = Array.fill(4)(SgbHost.defaultColors).flatten
   private val system, files, transfer = new Array[Int](4096)
@@ -68,7 +70,13 @@ private[scsnes] final class SgbHost(val sound: SgbSound = null,wram: Array[Byte]
     if received < length then return
     received = 0
     val arg = command(1)
-    (command(0) >> 3) match
+    val code = command(0) >> 3
+    // PAL_PRI itself changes no pixels. Only a complete color or attribute
+    // command can reclaim the LCD window. Keep game state behind the override.
+    if gamePriority && (code <= 7 || code == 0x0a || code == 0x16) then
+      playerPalette = SgbPalette.Game
+    code match
+      case 0x19 => gamePriority = (arg & 1) != 0
       case id @ (0 | 1 | 2 | 3) =>
         val a = if id == 1 then 2 else if id == 3 then 1 else 0
         val b = if id == 0 then 1 else if id == 3 then 2 else 3
@@ -166,7 +174,8 @@ private[scsnes] final class SgbHost(val sound: SgbSound = null,wram: Array[Byte]
     else if !blank && mask == 0 then
       System.arraycopy(p.vram,8,frozen,0,frozen.length)
       picture = true
-    colors.copyToArray(p.palette)
+    if playerPalette == SgbPalette.Game then colors.copyToArray(p.palette)
+    else playerPalette.applyTo(p)
     if mask == 2 then p.palette(0) = 0
     for i <- attributes.indices do
       p.vram(0x2000+(i/20+5)*32+i%20+6) = (attributes(i) << 10) | (i+1)
@@ -177,6 +186,15 @@ private[scsnes] final class SgbHost(val sound: SgbSound = null,wram: Array[Byte]
       map.copyToArray(p.vram,0x2400)
       frameColors.copyToArray(p.palette,64)
     p.r(44) = (if border then 1 else 0) | (if mask < 2 then 4 else 0)
+
+private[scsnes] enum SgbPalette(val shades: Array[Int]):
+  case Game extends SgbPalette(SgbHost.defaultColors)
+  case Gray extends SgbPalette(Array(0x7fff,0x56b5,0x294a,0))
+  case Green extends SgbPalette(Array(0x33ba,0x2b10,0x1dc7,0x0ca2))
+  case Amber extends SgbPalette(Array(0x43ff,0x1aff,0x0974,0x0046))
+
+  def applyTo(p: Ppu): Unit =
+    for i <- 0 until 4 do shades.copyToArray(p.palette,4*i)
 
 private[scsnes] object SgbHost:
   val defaultColors = Array(0x739b,0x4a90,0x2d88,0x10a3)

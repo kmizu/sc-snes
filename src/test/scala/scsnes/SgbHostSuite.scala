@@ -45,6 +45,32 @@ class SgbHostSuite extends munit.FunSuite:
         link.scanline(y,line)
       update()
 
+  test("PAL_PRI yields on the next color or attribute packet, never on masks or priority alone"):
+    for id <- (0 to 7) ++ Seq(10,22) do
+      val s = new Screen
+      s.host.playerPalette = SgbPalette.Gray
+      s.send(0,0,0,31,0)
+      s.send(5,1,0x60)
+      for bank <- 0 until 4 do assertEquals(s.p.palette(4*bank+1),0x56b5)
+      s.send(25,1)
+      s.send(23,3)
+      s.send(23,0)
+      assertEquals(s.host.playerPalette,SgbPalette.Gray)
+      s.send(id,0)
+      assertEquals(s.host.playerPalette,SgbPalette.Game)
+      if id == 5 then assertEquals(s.p.palette(1),31)
+
+  test("PAL_PRI can return priority to the player without losing game colors"):
+    val s = new Screen
+    s.send(25,1)
+    s.host.playerPalette = SgbPalette.Amber
+    s.send(25,0)
+    s.send(0,0,0,31,0)
+    assertEquals(s.p.palette(1),0x1aff)
+    s.host.playerPalette = SgbPalette.Game
+    s.update()
+    assertEquals(s.rgb(48,40),0xff0000)
+
   test("SGB palette pairs share the backdrop and address independent BG3 tiles"):
     val s = new Screen
     s.send(0,0,128,31,0,0,0,0,0,224,3,0,0,0,0)

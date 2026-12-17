@@ -1119,8 +1119,20 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(s.read(addr),0x79)
   }
 
-  test("SA-1 variable-bit reads decode each byte independently without accessing MMIO") {
-    val b = rom()
+  test("SA-1 variable-bit reads align ROM addresses and mirror unmapped regions to bank zero") {
+    val b = rom().padTo(0x200000,0.toByte)
+    b(0x7fd7) = 11
+    b(0x7fe) = 0x12
+    b(0x7ff) = 0x13
+    b(0x800) = 0x14
+    b(0x230c) = 0x23
+    b(0x6000) = 0x61
+    b(0x6001) = 0x62
+    b(0x7ffe) = 0x56
+    b(0x7fff) = 0x67
+    b(0x8000) = 0xaa.toByte
+    b(0x8001) = 0xbb.toByte
+    b(0x108000) = 0x45
     b(0x7fd5) = 0x23
     b(0x7fd6) = 0x35
     b(0x7fd8) = 5
@@ -1140,15 +1152,54 @@ class HardwareSuite extends munit.FunSuite:
       s.write(0x225b,addr >> 16)
       if shift != 0 then s.write(0x2258,shift)
       s.read(0x230c) | (s.read(0x230d) << 8)
-    assertEquals(stream(0x0007ff),0xff12)
-    assertEquals(stream(0x8037ff),0xff12)
-    assertEquals(stream(0x00230c),0xffff)
-    assertEquals(stream(0x500000),0xffff)
-    assertEquals(stream(0x600000),0xffff)
-    assertEquals(stream(0x805fff),0xabff)
-    assertEquals(stream(0x007fff),0x78cd)
-    assertEquals(stream(0x007fff,4),0x878c)
-    assertEquals(stream(0x4fffff),0xffcd)
+    assertEquals(stream(0x0007ff),0x1312)
+    assertEquals(stream(0x0007ff,4),0x4131)
+    assertEquals(stream(0x00230c),0x0023)
+    for addr <- Seq(0x500000,0x600000,0x418001) do assertEquals(stream(addr),0x1878)
+    assertEquals(stream(0x7fffff),0x6756)
+    assertEquals(stream(0x806001),0x6261)
+    assertEquals(stream(0x007fff,8),0x7867)
+    assertEquals(stream(0x018001),0xbbaa)
+    assertEquals(stream(0xc08001),0xbbaa)
+    assertEquals(stream(0xffffff,8),0x7800)
+    m.write(0x2220,0x81)
+    assertEquals(stream(0x018001),0x45)
+  }
+
+  test("SA-1 variable-bit manual and automatic shifts cover all widths and reset on reload") {
+    val b = rom()
+    b(0x7fd5) = 0x23
+    b(0x7fd6) = 0x35
+    for i <- 0 until 64 do b(256+i) = (i*73+17).toByte
+    val s = new Machine(Cartridge.parse(b)).expansion.asInstanceOf[Sa1]
+    s.write(0x2259,1)
+    s.write(0x225a,0x81)
+    for width <- 1 to 16; auto <- Seq(true,false) do
+      s.write(0x225b,0)
+      for step <- 0 to 20 do
+        if step == 1 || (!auto && step > 1) then
+          s.write(0x2258,(width & 15) | (if auto then 128 else 0))
+        val expected = (0 until 16).map { i =>
+          val bit = step*width+i
+          ((b(256+bit/8) >> (bit%8)) & 1) << i
+        }.sum
+        def word = s.read(0x230c) | (s.read(0x230d) << 8)
+        assertEquals(s.read(0x230c),expected & 255)
+        assertEquals(word,expected)
+        if !auto || step == 0 then assertEquals(word,expected)
+  }
+
+  test("SA-1 packed pixels mirror across banks 60-7f in both formats") {
+    val s = board(0x23,0x35).expansion.asInstanceOf[Sa1]
+    s.write(0x2227,128)
+    for format <- Seq(0,128) do
+      s.write(0x223f,format)
+      s.write(0x600000,1)
+      s.write(0x600001,3)
+      assertEquals(s.read(0x700000),1)
+      s.write(0x7fffff,2)
+      assertEquals(s.read(0x600001),3)
+      assertEquals(s.read(0x6fffff),2)
   }
 
   test("SA-1 type 1 conversion follows the host BW-RAM window without changing the save") {
@@ -1228,15 +1279,15 @@ class HardwareSuite extends munit.FunSuite:
     s.write(0x222a,1)
     s.write(0,0x21)
     s.write(1,0x43)
-    s.write(0x2258,0x84)
     s.write(0x225b,0)
+    s.write(0x2258,0x84)
     m.write(0x100,0xa5)
     assertEquals(m.read(0x80230d),0xa5)
-    assertEquals(s.read(0x230c),0x21)
-    assertEquals(s.read(0x2300),0x21)
+    assertEquals(s.read(0x230c),0x87)
+    assertEquals(s.read(0x2300),0x87)
     for i <- 1 to 14 do assertEquals(m.read(0x2300+i),0xa5)
-    assertEquals(s.read(0x230d),0x43)
-    assertEquals(s.read(0x230c),0x32)
+    assertEquals(s.read(0x230d),0xb1)
+    assertEquals(s.read(0x230c),0x18)
   }
 
   test("SA-1 code can start DMA, wait for its interrupt and forward the final byte") {
@@ -1428,9 +1479,9 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(0x3001),0x43)
     assertEquals(s.read(0x2301) & 32,32)
     set(0x2258,0x84,0,0,0)
-    assertEquals(s.read(0x230c),0x21)
-    assertEquals(s.read(0x230d),0x43)
-    assertEquals(s.read(0x230c),0x32)
+    assertEquals(s.read(0x230c),0x78)
+    assertEquals(s.read(0x230d),0x18)
+    assertEquals(s.read(0x230c),0x78)
   }
   test("Super FX cold cache and uncached ROM prefetch wait for all clocks at either CLSR speed") {
     for speed <- 0 to 1; pc <- Seq(0,0x8000); split <- Seq(false,true) do

@@ -29,7 +29,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
       if romBusy > 0 then stalls += 2
     else if (bank & 64) == 0 && (a < 2048 || (a >= 0x3000 && a < 0x3800)) then
       if iramBusy > 0 then stalls += 4
-    else if (bank >= 64 && bank < 112) || (a >= 0x6000 && a < 0x8000) then
+    else if (bank >= 64 && bank < 128) || (a >= 0x6000 && a < 0x8000) then
       stalls += (if bwBusy > 0 then 6 else 2)
   private def word(n: Int) = reg(n) | (reg(n+1) << 8)
   private def address(n: Int) = word(n) | (reg(n+2) << 16)
@@ -95,7 +95,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
       else -1
     else if bank >= 192 then readRom(addr)
     else if bank < (if local then 0x60 else 0x50) then readLinear(addr,dma)
-    else if local && bank >= 96 && bank < 112 then pixel(addr & 0xfffff)
+    else if local && bank >= 96 && bank < 128 then pixel(addr & 0xfffff)
     else -1
 
   private def busWrite(addr: Int,value: Int,local: Boolean): Unit =
@@ -110,7 +110,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
         val offset = window(a,local)
         if local && reg(37) >= 128 then setPixel(offset,value) else bwWrite(offset,value,local)
     else if bank < (if local then 0x60 else 0x50) then bwWrite(addr,value,local)
-    else if local && bank >= 96 && bank < 112 then setPixel(addr & 0xfffff,value)
+    else if local && bank >= 96 && bank < 128 then setPixel(addr & 0xfffff,value)
 
   private var localBus = 255
   def read(addr: Int): Int =
@@ -135,11 +135,8 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     def data(n: Int): Int =
       val pos = n & 0xffffff
       if (pos & 0x408000) == 0x008000 || pos >= 0xc00000 then readRom(pos)
-      // The variable-bit reader uses a separate decoder: no MMIO side
-      // effects, bitmap unpacking or BMAP page translation.
-      else if (pos >> 20) == 4 || (pos & 0x40e000) == 0x6000 then bwRead(pos)
-      else if (pos & 0x40f800) == 0 || (pos & 0x40f800) == 0x3000 then iram(pos & 2047)
-      else 255
+      // Non-ROM blocks mirror the first LoROM bank on this port.
+      else readRom(0x8000 | (pos & 0x7fff))
     val window = data(a) | (data(a+1) << 8) | (data(a+2) << 16)
     window >>> (bitPos & 7)
   private def ioRead(i: Int): Int = i match
@@ -199,8 +196,12 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
           accumulator = 0L
           overflow = false
       case 84 => arithmetic()
-      case 88 => if value < 128 then bitPos += bits
-      case 91 => bitPos = address(89)*8
+      // https://sneslab.net/wiki/SA-1_Hardware_Behavior
+      // VBD shifts immediately even in auto mode. Only the initial address is aligned.
+      case 88 => bitPos += bits
+      case 91 =>
+        reg(88) = 0
+        bitPos = (address(89) & 0xfffffe)*8
       case _ => ()
 
   private def arithmetic(): Unit =

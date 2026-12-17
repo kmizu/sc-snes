@@ -2,7 +2,7 @@ package scsnes
 
 /** Command-level DSP-1. Math is evaluated analytically, not via NEC firmware.
   * Words on the serial data port are little endian, angles wrap at 65536.
-  * Projection still uses an analytical camera model. */
+  * Raster and ground targeting still use an analytical camera model. */
 final class Dsp1(cart: Cartridge) extends Expansion:
   private val in = new Array[Int](7)
   private val out = new Array[Int](4)
@@ -129,23 +129,23 @@ final class Dsp1(cart: Cartridge) extends Expansion:
     val denominator = i+128
     ((4194304+denominator/2)/denominator).min(32767)
   }
-  private def inverse(value: Int,exponent: Int): Unit =
-    if value == 0 then reply(32767,47,count=2)
+  private def inverse(value: Int,exponent: Int): (Int,Int) =
+    if value == 0 then (32767,47)
     else
       val magnitude = math.abs(value).min(32767)
       val shift = Integer.numberOfLeadingZeros(magnitude)-17
       val normalized = magnitude << shift
       val power = 1+shift-exponent
       if normalized == 16384 then
-        if value > 0 then reply(32767,power,count=2)
-        else reply(-16384,power+1,count=2)
+        if value > 0 then (32767,power)
+        else (-16384,power+1)
       else
         // Newton updates retain the sign of the truncation error.
         def refine(guess: Int): Int =
           val loss = q(-guess,q(normalized,guess))
           ((guess+loss)*2).toShort.toInt
         val estimate = refine(refine(seeds((normalized >> 7)-128)))
-        reply(if value < 0 then -estimate else estimate,power,count=2)
+        (if value < 0 then -estimate else estimate,power)
 
   private val roots = Array.tabulate(49)(i => (32767*StrictMath.sqrt((16+i)/64.0)).toFloat.toInt)
   private def distance(squared: Int): Int =
@@ -161,6 +161,57 @@ final class Dsp1(cart: Cartridge) extends Expansion:
     val delta = sample(bin+1)-base
     (base + ((delta*(fraction & 511)) >> 9)) >> (shift/2)
 
+  private val origin = new Array[Int](3)
+  private val normal = new Array[Int](3)
+  private val horizontal = new Array[Int](3)
+  private val vertical = new Array[Int](3)
+  private var lens = 0
+  private def camera(): Unit =
+    val a = sine(in(5)); val b = cosine(in(5))
+    val c = sine(in(6)); val d = cosine(in(6))
+    normal(0) = q(-a,c); normal(1) = q(b,c); normal(2) = q(d,32767)
+    horizontal(0) = q(b,32767); horizontal(1) = q(a,32767)
+    vertical(0) = q(-a,d); vertical(1) = q(b,d); vertical(2) = q(-c,32767)
+    lens = in(4)
+    for i <- 0 to 2 do
+      origin(i) = (in(i)+q(in(3),normal(i))-q(lens,normal(i))).toShort.toInt
+
+  private def leading(n: Int) = Integer.numberOfLeadingZeros(if n < 0 then ~n else n)
+  // Normalize a signed double word into a Q15 mantissa plus a shift count.
+  private def normalize(n: Int): (Int,Int) =
+    val shift = leading(n)-2
+    val mantissa = if shift == 4 then (n >> 15)*16 else (n << shift) >> 15
+    (mantissa,shift)
+
+  private def project(): Unit =
+    val offsets = Array.tabulate(3)(i => normalize(in(i)-origin(i)))
+    val common = offsets.iterator.map(_._2).min
+    val point = offsets.map { (mantissa,shift) =>
+      // The DSP shift table starts at 0x7fff and has a discontinuity at 11.
+      val weight = (shift-common) match
+        case 0 => 32767
+        case 11 => 1
+        case n => 32768 >> n
+      q(mantissa >> 1,weight)
+    }
+    def dot(axis: Array[Int]) =
+      q(point(0),axis(0))+q(point(1),axis(1))+q(point(2),axis(2))
+    val power = 17-common
+    val depth = -dot(normal)
+    val scaled = if power < 0 then depth >> -power else depth << power
+    val (denominator,bits) = normalize((lens & 65535)+(if scaled == -1 then 0 else scaled >> 1))
+    val (reciprocal,adjust) = inverse(denominator,0)
+    val lensShift = leading(lens)-17
+    val factor = q(reciprocal,lens << lensShift).toShort.toInt
+    val exponent = bits-15-lensShift
+    def expand(value: Int,e: Int): Int =
+      val normalizedExponent = e-(leading(value)-17)
+      if value == 0 || normalizedExponent < -15 then 0
+      else if normalizedExponent > 0 then value.sign*32767
+      else if e < 0 then value >> -e else value << e
+    def coordinate(axis: Array[Int]) = expand(q(dot(axis),factor).toShort.toInt,exponent+power)
+    reply(coordinate(horizontal),coordinate(vertical),expand(factor,exponent+adjust-7),count=3)
+
   private def execute(): Unit =
     val x = in(0); val y = in(1); val z = in(2)
     command match
@@ -171,7 +222,9 @@ final class Dsp1(cart: Cartridge) extends Expansion:
         if command == 8 then reply((2*d).toInt,(d >> 15).toInt,count=2)
         else if command == 40 then reply(distance(d.toInt))
         else reply(((d-in(3).toLong*in(3)) >> 15).toInt + (if command == 56 then 1 else 0))
-      case 16 => inverse(x,y)
+      case 16 =>
+        val (coefficient,power) = inverse(x,y)
+        reply(coefficient,power,count=2)
       case 12 =>
         val c = cosine(x); val s = sine(x)
         reply(((y*c) >> 15)+((z*s) >> 15),((z*c) >> 15)-((y*s) >> 15),count=2)
@@ -198,6 +251,7 @@ final class Dsp1(cart: Cartridge) extends Expansion:
           else (a >> 15)+(b >> 15)+(c >> 15)
         reply(dot(0),dot(1),dot(2),count=if (command & 15) == 11 then 1 else 3)
       case 2 =>
+        camera()
         sinA = math.sin(radians(5)); cosA = math.cos(radians(5))
         sinZ = math.sin(radians(6)); cosZ = math.max(0.001,math.cos(radians(6)))
         focal = in(4)
@@ -205,11 +259,7 @@ final class Dsp1(cart: Cartridge) extends Expansion:
         centerX = eyeX+eyeZ*sinA*sinZ/cosZ
         centerY = eyeY-eyeZ*cosA*sinZ/cosZ
         reply(0,clamp(-focal*cosZ/sinZ),round(centerX),round(centerY),4)
-      case 6 =>
-        val u = (x-eyeX)*cosA+(y-eyeY)*sinA
-        val v = (y-eyeY)*cosA-(x-eyeX)*sinA
-        val scale = focal/math.max(1.0,-v*sinZ-(z-eyeZ)*cosZ)
-        reply(clamp(u*scale),clamp((v*cosZ-(z-eyeZ)*sinZ)*scale),clamp(256*scale),count=3)
+      case 6 => project()
       case 10 => scan = x; raster()
       case 14 =>
         val d = eyeZ/(focal*cosZ+y*sinZ)

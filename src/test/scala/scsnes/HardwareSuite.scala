@@ -793,6 +793,42 @@ class HardwareSuite extends munit.FunSuite:
         assertEquals(result,8189+bank)
   }
 
+  test("DSP-1 projection keeps signed depth and shared coordinate precision") {
+    val d = board(0x20,3).expansion
+    val port = 0x208000
+    def command(op: Int,args: Seq[Int],count: Int) =
+      d.writeHost(port,op)
+      for v <- args do
+        d.writeHost(port,v & 255)
+        d.writeHost(port,(v >> 8) & 255)
+      List.fill(count)((d.readHost(port,false) | (d.readHost(port,false) << 8)).toShort.toInt)
+    command(2,Seq(0,0,256,0,128,0,0),4)
+    assertEquals(command(6,Seq(80,-50,0),3),List(39,-25,127))
+    assertEquals(command(6,Seq(70,40,300),3),List(-209,-120,-763))
+    assertEquals(command(6,Seq(2,2,256),3),List(254,254,32766))
+    command(2,Seq(10,-42,700,150,256,7200,4800),4)
+    assertEquals(command(6,Seq(1000,900,-500),3),List(294,133,55))
+    // Independent Snes9x Op06 reference sweep, including signed coordinate wraps.
+    var hash = 1
+    for i <- 0 until 512 do
+      val values = Vector.tabulate(10)(j => if j == 4 then i+1 else i*1031+j*7307)
+      val alias = (i & 3)*16
+      command(2+alias,values.take(7),4)
+      val got = command(6+alias,values.drop(7),3)
+      for v <- got do hash = hash*31+(v & 65535)
+    assertEquals(hash,1546180814)
+    var seed = 0x1729
+    hash = 1
+    for _ <- 0 until 4096 do
+      val values = Vector.fill(10) {
+        seed = seed*1664525+1013904223
+        seed >> 16
+      }
+      command(2,values.take(7),4)
+      for v <- command(6,values.drop(7),3) do hash = hash*31+(v & 65535)
+    assertEquals(hash,1156986943)
+  }
+
   test("DSP-1 reciprocal and DSP-1B distance match signed coefficient sweeps") {
     val d = board(0x20,3).expansion
     val port = 0x208000

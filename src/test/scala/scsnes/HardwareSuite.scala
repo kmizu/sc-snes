@@ -903,6 +903,74 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(s.read(0x230d),0x43)
     assertEquals(s.read(0x230c),0x32)
   }
+  test("Super FX cold cache and uncached ROM prefetch wait for all clocks at either CLSR speed") {
+    for speed <- 0 to 1; pc <- Seq(0,0x8000); split <- Seq(false,true) do
+      val image = rom()
+      image(0x7fd6) = 0x13
+      image(0) = 0xd0.toByte // INC R0
+      image(1) = 0
+      val m = new Machine(Cartridge.parse(image))
+      m.write(0x3039,speed)
+      m.write(0x303a,16)
+      m.write(0x301f,pc >> 8)
+      val cost = 6-speed
+      val fetch = if pc == 0 then 16*cost else cost
+      val hit = if pc == 0 then 2-speed else cost
+      def run(n: Int): Unit =
+        if split then for _ <- 0 until n do m.expansion.run(1)
+        else m.expansion.run(n)
+      run(fetch-1)
+      assertEquals(m.read(0x301e),0)
+      assertEquals(m.read(0x008000),0)
+      run(1)
+      assertEquals(m.read(0x301e),1)
+      run(hit-1)
+      assertEquals(m.read(0x3000),0)
+      run(1)
+      assertEquals(m.read(0x3000),1)
+      run(hit)
+      assert(m.expansion.irq)
+      assertEquals(m.read(0x008000),0xd0)
+  }
+
+  test("Super FX IWT crossing a cache line waits for ROM without consuming its operands") {
+    val image = rom()
+    image(0x7fd6) = 0x13
+    image(16) = 0x12
+    image(17) = 0
+    val m = new Machine(Cartridge.parse(image))
+    m.write(0x310e,0xf0)
+    m.write(0x310f,0x34)
+    m.write(0x301e,14)
+    m.write(0x301f,0)
+    m.expansion.run(1024)
+    assertEquals(m.read(0x301e),15)
+    assertEquals(m.read(0x3000),0)
+    m.write(0x303a,16)
+    m.expansion.run(99)
+    assertEquals(m.read(0x3000),0)
+    m.expansion.run(1)
+    assertEquals(m.read(0x3000) | (m.read(0x3001)<<8),0x1234)
+    m.expansion.run(2)
+    assert(m.expansion.irq)
+  }
+
+  test("Super FX cached LDW waits for RAM access without requiring ROM") {
+    val m = board(0x20,0x13)
+    m.write(0x700000,0x34)
+    m.write(0x700001,0x12)
+    m.write(0x3100,0x41)
+    m.write(0x310f,0)
+    m.write(0x301f,0)
+    m.expansion.run(100)
+    assertEquals(m.read(0x301e),1)
+    assertEquals(m.read(0x3000),0)
+    m.write(0x303a,8)
+    m.expansion.run(100)
+    assertEquals(m.read(0x3000) | (m.read(0x3001)<<8),0x1234)
+    assert(m.expansion.irq)
+  }
+
   test("Super FX injected cache, branch delay slot and STOP interrupt") {
     val m = board(0x20,0x13)
     // IBT R0,#5; BRA +3; INC R0 in the delay slot; skip two increments; STOP

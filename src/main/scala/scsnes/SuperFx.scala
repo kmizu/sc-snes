@@ -19,6 +19,7 @@ final class SuperFx(cart: Cartridge) extends Expansion:
   def irq: Boolean = has(32768)
   private def invalidate(): Unit = java.util.Arrays.fill(valid,false)
   private def stop(): Unit =
+    budget = 0
     sfr &= ~32
     pipe = 1
     src = 0; dst = 0
@@ -88,11 +89,33 @@ final class SuperFx(cart: Cartridge) extends Expansion:
         case 12 => rambr = v & 1
         case _ => ()
 
+  // Account for operands and the next pipeline byte before advancing R15.
+  // A line filled by one byte is a hit for subsequent bytes of this instruction.
+  private def fetchCost(op: Int): Int =
+    val short = op >= 0xa0 && op <= 0xaf
+    val dataRam = (op >= 0x30 && op <= 0x3b) || (op >= 0x40 && op <= 0x4b) ||
+      op == 0x90 || ((short || op >= 0xf0) && has(0x300))
+    if dataRam && (mode & 8) == 0 then return -1
+    val count = if op >= 0xf0 then 3 else if short || (op >= 5 && op < 16) then 2 else 1
+    val granted = (mode & (if pbr < 96 then 16 else 8)) != 0
+    var filled = -1
+    var cost = 0
+    var i = 0
+    while i < count do
+      val line = ((r(15)+i-cbr) & 65535) >> 4
+      if line < 32 && (valid(line) || line == filled) then cost += 2-speed
+      else if !granted then return -1
+      else if line >= 32 then cost += 6-speed
+      else
+        cost += 16*(6-speed)
+        filled = line
+      i += 1
+    cost
+
   private def fetch(): Int =
     val pc = r(15)
     val offset = (pc-cbr) & 65535
     if offset >= 512 then
-      budget -= 6
       memory(pbr,pc)
     else
       val line = offset >> 4
@@ -101,9 +124,7 @@ final class SuperFx(cart: Cartridge) extends Expansion:
         while i < 16 do
           cache(line*16+i) = memory(pbr,(pc & 0xfff0)+i)
           i += 1
-        budget -= 96
         valid(line) = true
-      budget -= 2-speed
       cache(offset)
   private def immediate(): Int =
     val b = pipe
@@ -161,11 +182,13 @@ final class SuperFx(cart: Cartridge) extends Expansion:
     if !has(32) then return
     budget += clocks
     while budget > 0 && has(32) do
-      val offset = (r(15)-cbr) & 65535
-      if (mode & (if pbr < 96 then 16 else 8)) == 0 && (offset >= 512 || !valid(offset >> 4)) then
+      val op = pipe
+      val cost = fetchCost(op)
+      if cost < 0 then
         budget = 0
         return
-      val op = pipe
+      if budget < cost then return
+      budget -= cost
       pipe = fetch()
       jumped = false
       execute(op)

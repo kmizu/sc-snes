@@ -32,6 +32,7 @@ final class ProbePlayer extends Player:
     val root = stage.getScene.getRoot.asInstanceOf[BorderPane]
     val bar = root.getTop.asInstanceOf[MenuBar]
     def click(menu: Int,item: Int): Unit = bar.getMenus.get(menu).getItems.get(item).fire()
+    def portMenu(index: Int) = bar.getMenus.get(3).getItems.get(index).asInstanceOf[Menu]
     def fileMenu(index: Int) = bar.getMenus.get(0).getItems.get(index).asInstanceOf[Menu]
     def later(ms: Int)(action: => Unit): Unit =
       val delay = new PauseTransition(Duration.millis(ms))
@@ -57,6 +58,8 @@ final class ProbePlayer extends Player:
       require(bar.getMenus.get(0).getItems.get(4).getText.contains("BSメモリーパック"))
       require(bar.getMenus.get(3).getItems.get(4).getText.contains("サテラビュー"))
       require(bar.getMenus.get(2).getItems.get(2).getText == "スーパーゲームボーイの配色")
+      require(!portMenu(1).getItems.asScala.exists(_.getText.contains("Justifier")))
+      portMenu(2).getItems.asScala.find(_.getText == "Justifier（2丁）").get.fire()
       require(fileMenu(5).getText == "ROMの並び順を指定して開く")
       require(fileMenu(5).getItems.get(0).getText == "並べ替えなし…")
       require(fileMenu(5).getItems.get(2).getText == "Type 2…")
@@ -65,6 +68,9 @@ final class ProbePlayer extends Player:
       if getParameters.getRaw.size > 0 then require(stage.getTitle.contains(".sfc"))
       capture(stage,"player")
       click(4,1)
+      val dual = portMenu(2).getItems.asScala.find(_.getText == "Justifier (two guns)").get
+      require(dual.asInstanceOf[javafx.scene.control.RadioMenuItem].isSelected)
+      portMenu(2).getItems.get(0).fire()
       click(1,0)
     }
     later(2900) {

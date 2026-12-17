@@ -51,7 +51,7 @@ class Player extends Application:
     DeviceKind.values.find(_.toString == pref.get("port"+i,"Pad")).getOrElse(DeviceKind.Pad))
   private var mousePort = -1
   private var mouseX, mouseY = 0
-  private def pointer = devices.indexWhere(k => k == DeviceKind.Mouse || k == DeviceKind.Scope || k == DeviceKind.Justifier)
+  private def pointer = devices.indexWhere(k => k == DeviceKind.Mouse || k == DeviceKind.Scope || k == DeviceKind.Justifier || k == DeviceKind.DualJustifier)
   private def configurePorts(): Unit =
     mousePort = -1
     current.foreach { m =>
@@ -115,12 +115,14 @@ class Player extends Application:
         if due == 0 || now-due > m.frameNanos*4 then due = now
         var updated = false
         while now >= due do
+          val dual = m.ports(1).kind == DeviceKind.DualJustifier
           for i <- m.pads.indices do
             val pad = usb.flatMap(_.device(i)).fold(0)(_.mask)
-            val mask = if stage.isFocused then Buttons.clean(pad | (if i == 0 then keys else 0)) else 0
+            val mask = if stage.isFocused then Buttons.clean(pad | (if i == (if dual then 1 else 0) then keys else 0)) else 0
             m.pads(i) = m.expansion match
               case sgb: SuperGameBoy => sgb.mapButtons(mask)
               case _ => mask
+          if dual && stage.isFocused then m.ports(1).aimSecond(m.pads(1),m.ppu.height)
           m.frame()
           if !muted then audio.foreach(_.play(m.apu.dsp))
           due += m.frameNanos
@@ -161,7 +163,24 @@ class Player extends Application:
     val g = display.getGraphicsContext2D
     g.setImageSmoothing(false)
     source match
-      case Some(img) => g.drawImage(img,0,0,display.getWidth,display.getHeight)
+      case Some(img) =>
+        g.drawImage(img,0,0,display.getWidth,display.getHeight)
+        current.foreach { m =>
+          val gun = m.ports(1)
+          if gun.kind == DeviceKind.DualJustifier && gun.secondX >= 0 then
+            val x = (gun.secondX+0.5)*display.getWidth/256
+            val y = (gun.secondY+0.5)*display.getHeight/m.ppu.height
+            g.save()
+            def sight(color: javafx.scene.paint.Color,width: Double): Unit =
+              g.setStroke(color)
+              g.setLineWidth(width)
+              g.strokeOval(x-7,y-7,14,14)
+              g.strokeLine(x-11,y,x+11,y)
+              g.strokeLine(x,y-11,x,y+11)
+            sight(javafx.scene.paint.Color.BLACK,3)
+            sight(javafx.scene.paint.Color.HOTPINK,1.5)
+            g.restore()
+        }
       case None => g.clearRect(0,0,display.getWidth,display.getHeight)
 
   private def resize(): Unit =
@@ -425,16 +444,17 @@ class Player extends Application:
       case DeviceKind.Multitap => tr("マルチタップ","Multitap")
       case DeviceKind.Scope => tr("スーパースコープ","Super Scope")
       case DeviceKind.Justifier => "Justifier"
+      case DeviceKind.DualJustifier => tr("Justifier（2丁）","Justifier (two guns)")
     for i <- devices.indices do
       val menu = new Menu(tr("ポート ","Port ")+(i+1))
       val group = new ToggleGroup
-      for k <- DeviceKind.values if i == 1 || (k != DeviceKind.Scope && k != DeviceKind.Justifier) do
+      for k <- DeviceKind.values if i == 1 || (k != DeviceKind.Scope && k != DeviceKind.Justifier && k != DeviceKind.DualJustifier) do
         val entry = new RadioMenuItem(deviceName(k))
         entry.setToggleGroup(group)
         entry.setSelected(k == devices(i))
         entry.setOnAction { _ =>
           devices(i) = k
-          val pointing = Set(DeviceKind.Mouse,DeviceKind.Scope,DeviceKind.Justifier)
+          val pointing = Set(DeviceKind.Mouse,DeviceKind.Scope,DeviceKind.Justifier,DeviceKind.DualJustifier)
           if pointing(k) && pointing(devices(1-i)) then devices(1-i) = DeviceKind.Pad
           for j <- devices.indices do pref.put("port"+j,devices(j).toString)
           configurePorts()

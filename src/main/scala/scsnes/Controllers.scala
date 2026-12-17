@@ -1,7 +1,7 @@
 package scsnes
 
 enum DeviceKind:
-  case Pad, Empty, Mouse, Multitap, Scope, Justifier
+  case Pad, Empty, Mouse, Multitap, Scope, Justifier, DualJustifier
 
 /** Both serial data lines of a controller port share a clock. The four-way
   * adapter switches clock and data together, retaining the other pair's place. */
@@ -29,6 +29,20 @@ final class ControllerPort(val pads: Array[Int], port: Int):
   var x, y = -1
   var left, right, pause, turbo = false
   var secondTrigger, secondStart = false
+  private var aimX = 128
+  private var aimY = 112
+  private var away = true
+  def secondX: Int = if away then -1 else aimX
+  def secondY: Int = if away then -1 else aimY
+  def aimSecond(mask: Int,height: Int): Unit =
+    val step = if (mask & 0x4000) != 0 then 1 else 3
+    def axis(positive: Int,negative: Int) =
+      (if (mask & positive) != 0 then step else 0) - (if (mask & negative) != 0 then step else 0)
+    aimX = (aimX+axis(0x100,0x200)).max(0).min(255)
+    aimY = (aimY+axis(0x400,0x800)).max(0).min(height-1)
+    away = (mask & 0x80) != 0
+    secondTrigger = (mask & 0x8000) != 0
+    secondStart = (mask & 0x1000) != 0
   val slots = if port == 0 then Array(0,5,6,7) else Array(1,2,3,4)
 
   def move(horizontal: Int,vertical: Int): Unit =
@@ -38,6 +52,7 @@ final class ControllerPort(val pads: Array[Int], port: Int):
   def release(): Unit =
     left = false; right = false; pause = false
     secondTrigger = false; secondStart = false
+    away = true
     x = -1; y = -1
     dx = 0; dy = 0
 
@@ -52,9 +67,11 @@ final class ControllerPort(val pads: Array[Int], port: Int):
 
   private def onScreen = x >= 0 && x < 256 && y >= 0 && y < 239
   def beam(line: Int): Int =
-    if !onScreen || line != y+1 then -1
+    if kind == DualJustifier && second then
+      if !away && line == aimY+1 then aimX+40 else -1
+    else if !onScreen || line != y+1 then -1
     else if kind == Scope && (right || (left && (turbo || (lastButtons & 1) == 0))) then x+40
-    else if kind == Justifier && !second then x+40
+    else if (kind == Justifier || kind == DualJustifier) && !second then x+40
     else -1
 
   def latch(): Unit =
@@ -80,7 +97,7 @@ final class ControllerPort(val pads: Array[Int], port: Int):
         lastButtons = (if left then 1 else 0) | (if pause then 2 else 0)
         val bits = scope | (if fire then 128 else 0) | (if right then 64 else 0) | (if paused then 16 else 0)
         words(0) = (bits << 24) | 0xffffff
-      case Justifier =>
+      case Justifier | DualJustifier =>
         words(0) = 0x000e5500 | (if left then 128 else 0) | (if secondTrigger then 64 else 0) |
           (if right then 32 else 0) | (if secondStart then 16 else 0) | (if second then 0 else 8)
         second = !second

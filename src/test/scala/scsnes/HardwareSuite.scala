@@ -855,6 +855,42 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(0x421b),0xa2)
     assertEquals(m.read(0x213f) & 64,0)
   }
+  test("Daisy-chained Justifiers alternate beam latches and report both sets of buttons") {
+    val m = new Machine(Cartridge.parse(rom()))
+    val gun = m.ports(1)
+    gun.kind = DeviceKind.DualJustifier
+    gun.x = 230
+    gun.y = 60
+    gun.left = true
+    gun.aimSecond(0x9500,224)
+    m.write(0x4200,1)
+    def frame(expected: Int): Unit =
+      m.frame(false)
+      assertEquals(m.read(0x421a),14)
+      val data = (1 to 16).foldLeft(0)((v,_) => (v << 1) | (m.read(0x4017) & 1))
+      assertEquals(data,expected)
+    def counter(addr: Int) = m.read(addr) | ((m.read(addr) & 1) << 8)
+    frame(0x55d8)
+    assertEquals(counter(0x213c),270)
+    assertEquals(counter(0x213d),61)
+    assertEquals(m.read(0x213f) & 64,64)
+    gun.x = -1
+    gun.left = false
+    gun.aimSecond(0x4200,224)
+    frame(0x5500)
+    assertEquals(counter(0x213c),170)
+    assertEquals(counter(0x213d),116)
+    assertEquals(m.read(0x213f) & 64,64)
+    frame(0x5508)
+    assertEquals(m.read(0x213f) & 64,0)
+    gun.aimSecond(0x8080,224)
+    frame(0x5540)
+    assertEquals(m.read(0x213f) & 64,0)
+    gun.release()
+    assertEquals(gun.secondX,-1)
+    assert(!gun.secondTrigger)
+  }
+
   test("Justifier signature and alternating gun selection") {
     val m = new Machine(Cartridge.parse(rom()))
     val gun = m.ports(1)

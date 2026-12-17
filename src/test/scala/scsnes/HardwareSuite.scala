@@ -746,6 +746,53 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(0x3031) & 128,128)
     assert(!m.expansion.irq)
   }
+  test("DSP-1 sine and cosine match all 65536 angles through both command aliases") {
+    val d = board(0x20,3).expansion
+    val port = 0x208000
+    for op <- Seq(4,0x24) do
+      var hash = 1
+      for angle <- -32768 until 32768 do
+        d.writeHost(port,op)
+        d.writeHost(port,angle & 255)
+        d.writeHost(port,(angle >> 8) & 255)
+        d.writeHost(port,0)
+        d.writeHost(port,128)
+        for _ <- 0 until 2 do
+          val word = d.readHost(port,false) | (d.readHost(port,false) << 8)
+          hash = hash*31+word
+      // Snes9x DSP1 Op04, ascending signed angles, radius -32768.
+      assertEquals(hash,738049798)
+  }
+
+  test("DSP-1 rotations and all three matrices truncate each Q15 product") {
+    val d = board(0x20,3).expansion
+    val port = 0x208000
+    def send(op: Int,args: Int*): Unit =
+      d.writeHost(port,op)
+      args.foreach { a =>
+        d.writeHost(port,a & 255)
+        d.writeHost(port,(a >> 8) & 255)
+      }
+    def result = (d.readHost(port,false) | (d.readHost(port,false) << 8)).toShort.toInt
+    for op <- Seq(0x1c,0x3c) do
+      send(op,0,0,0,100,200,-300)
+      assertEquals(List.fill(3)(result),List(98,198,-300))
+      send(op,16384,16384,16384,100,200,-300)
+      assertEquals(List.fill(3)(result),List(300,197,99))
+    send(1,16384,16384,0,0)
+    send(13,-32768,16384,0)
+    assertEquals(List.fill(3)(result),List(-4095,-8190,0))
+    send(3,-32768,16384,0)
+    assertEquals(List.fill(3)(result),List(4095,8190,0))
+    for bank <- 0 to 2 do send(5+16*bank,16384+bank*2,0,0,0)
+    for bank <- 0 to 2; op <- Seq(3,9,13,11) do
+      send(op+16*bank,-32768,16384,32767)
+      assertEquals(result,-8190-bank)
+      if op != 11 then
+        assertEquals(result,(8190+bank)/2)
+        assertEquals(result,8189+bank)
+  }
+
   test("DSP-1 little endian ports, multiplication, distance and raster streaming") {
     val m = board(0x20,3)
     val port = 0x208000

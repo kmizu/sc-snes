@@ -2,20 +2,35 @@ package scsnes
 
 /** Command-level DSP-1. Math is evaluated analytically, not via NEC firmware.
   * Words on the serial data port are little endian, angles wrap at 65536.
-  * Projection and trig are approximations of the chip's fixed-point tables. */
+  * Projection still uses an analytical camera model. */
 final class Dsp1(cart: Cartridge) extends Expansion:
   private val in = new Array[Int](7)
   private val out = new Array[Int](4)
   private var command = -1
   private var received, needed, pos, bytes, scan = 0
-  private val matrices = Array.ofDim[Double](3,9)
+  private val matrices = Array.ofDim[Int](3,9)
   private var eyeX, eyeY, eyeZ, centerX, centerY, focal, sinA, cosA, sinZ, cosZ = 0.0
   private val unit = math.Pi/32768.0
   private def radians(i: Int) = in(i)*unit
   private def round(d: Double) = math.round(d).toInt
   private def clamp(d: Double) = round(math.max(-32768.0,math.min(32767.0,d)))
-  private def preciseSin(a: Double) = clamp(32768*math.sin(a))
-  private def preciseCos(a: Double) = clamp(32768*math.cos(a))
+  private def q(a: Int,b: Int): Int = (a*b) >> 15
+  // Quantize the coarse phase once. The low byte is a tangent displacement
+  // in Q15, using the rational approximation 355/113 for pi.
+  private val wave = Array.tabulate(193)(i =>
+    (32768*StrictMath.sin(i*math.Pi/128)).toInt.max(-32767).min(32767))
+  private def fine(a: Int): Int = (a & 255)*355/113
+  private def sine(angle: Int): Int =
+    val a = math.abs(angle)
+    val i = a >> 8
+    val v = (wave(i)+q(fine(a),wave(i+64))).min(32767)
+    if angle < 0 then -v else v
+  private def cosine(angle: Int): Int =
+    if angle == -32768 then return -32768
+    val a = math.abs(angle)
+    val i = a >> 8
+    val v = wave(i+64)-q(fine(a),wave(i))
+    if v < -32768 then -32767 else v
   private def dataPort(addr: Int): Int =
     val b = (addr >> 16) & 127
     val a = addr & 65535
@@ -96,21 +111,24 @@ final class Dsp1(cart: Cartridge) extends Expansion:
 
   private def attitude(): Unit =
     val m = matrices(command >> 4)
-    val scale = in(0)/65536.0
-    val a = radians(1); val b = radians(2); val c = radians(3)
-    val sa = math.sin(a); val ca = math.cos(a)
-    val sb = math.sin(b); val cb = math.cos(b)
-    val sc = math.sin(c); val cc = math.cos(c)
-    m(0) = scale*ca*cb; m(1) = -scale*sa*cb; m(2) = scale*sb
-    m(3) = scale*(sa*cc + ca*sc*sb); m(4) = scale*(ca*cc - sa*sc*sb); m(5) = -scale*sc*cb
-    m(6) = scale*(sa*sc - ca*cc*sb); m(7) = scale*(ca*sc + sa*cc*sb); m(8) = scale*cc*cb
+    val scale = in(0) >> 1
+    val u = q(scale,cosine(in(1)))
+    val v = q(scale,sine(in(1)))
+    val sy = sine(in(2)); val cy = cosine(in(2))
+    val sx = sine(in(3)); val cx = cosine(in(3))
+    // Preserve the intermediate shifts in the scaled Z, X and Y products.
+    m(0) = q(u,cy); m(1) = -q(v,cy); m(2) = q(scale,sy)
+    val ux = q(u,sx); val vx = q(v,sx)
+    val uc = q(u,cx); val vc = q(v,cx)
+    m(3) = vc+q(ux,sy); m(4) = uc-q(vx,sy); m(5) = -q(q(scale,sx),cy)
+    m(6) = vx-q(uc,sy); m(7) = ux+q(vc,sy); m(8) = q(q(scale,cx),cy)
     reset()
 
   private def execute(): Unit =
     val x = in(0); val y = in(1); val z = in(2)
     command match
       case 0 | 32 => reply(((x*y) >> 15) + (command >> 5))
-      case 4 => reply((preciseSin(radians(0))*y) >> 15,(preciseCos(radians(0))*y) >> 15,count=2)
+      case 4 => reply(q(sine(x),y),q(cosine(x),y),count=2)
       case 8 | 24 | 40 | 56 =>
         val d = x.toLong*x+y.toLong*y+z.toLong*z
         if command == 8 then reply((2*d).toInt,(d >> 15).toInt,count=2)
@@ -126,14 +144,16 @@ final class Dsp1(cart: Cartridge) extends Expansion:
             exp += 1
           if v == 0.5 then reply(32767,exp-1,count=2) else reply(clamp(v*32768),exp,count=2)
       case 12 =>
-        val c = preciseCos(radians(0)); val s = preciseSin(radians(0))
+        val c = cosine(x); val s = sine(x)
         reply(((y*c) >> 15)+((z*s) >> 15),((z*c) >> 15)-((y*s) >> 15),count=2)
       case 28 =>
-        val a = radians(0); val b = radians(1); val c = radians(2)
-        val xx = in(3)*math.cos(a)+in(4)*math.sin(a)
-        val yy = in(4)*math.cos(a)-in(3)*math.sin(a)
-        val zz = in(5)*math.cos(b)+xx*math.sin(b)
-        reply(round(xx*math.cos(b)-in(5)*math.sin(b)),round(yy*math.cos(c)+zz*math.sin(c)),round(zz*math.cos(c)-yy*math.sin(c)),count=3)
+        def turn(a: Int,b: Int,angle: Int): (Int,Int) =
+          val s = sine(angle); val c = cosine(angle)
+          ((q(a,c)+q(b,s)).toShort.toInt,(q(b,c)-q(a,s)).toShort.toInt)
+        val (x1,y1) = turn(in(3),in(4),x)
+        val (z2,x2) = turn(in(5),x1,y)
+        val (y3,z3) = turn(y1,z2,z)
+        reply(x2,y3,z3,count=3)
       case 20 =>
         val u = in(3)*math.cos(radians(2))-in(4)*math.sin(radians(2))
         reply(x+round(u/math.cos(radians(1))),y+round(in(3)*math.sin(radians(2))+in(4)*math.cos(radians(2))),z+in(5)-round(u*math.tan(radians(1))),count=3)
@@ -141,8 +161,12 @@ final class Dsp1(cart: Cartridge) extends Expansion:
       case 3 | 19 | 35 | 11 | 27 | 43 | 13 | 29 | 45 =>
         val m = matrices(command >> 4)
         def dot(i: Int): Int =
-          if (command & 15) == 3 then round(x*m(i)+y*m(i+3)+z*m(i+6))
-          else round(x*m(i*3)+y*m(i*3+1)+z*m(i*3+2))
+          val column = (command & 15) == 3
+          val base = if column then i else i*3
+          val stride = if column then 3 else 1
+          val a = x*m(base); val b = y*m(base+stride); val c = z*m(base+2*stride)
+          if (command & 15) == 11 then (a+b+c) >> 15
+          else (a >> 15)+(b >> 15)+(c >> 15)
         reply(dot(0),dot(1),dot(2),count=if (command & 15) == 11 then 1 else 3)
       case 2 =>
         sinA = math.sin(radians(5)); cosA = math.cos(radians(5))

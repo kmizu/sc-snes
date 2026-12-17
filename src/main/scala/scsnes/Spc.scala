@@ -12,7 +12,8 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader):
   // remain independent of those bytes, including the two auxiliary ports.
   private var dspAddress, aux0, aux1 = 0
   private var a, x, y, p, s, debt, extra = 0
-  var pc = 0xffc0
+  // The IPL overlay is enabled at reset. Fetch its little-endian vector.
+  var pc = bootstrap(62) | (bootstrap(63) << 8)
   private var control = 128
   private var halted = false
   private def has(bit: Int) = (p & bit) != 0

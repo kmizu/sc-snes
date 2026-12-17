@@ -1,5 +1,5 @@
 # Run from PowerShell 7 after build.ps1 -Package. Pass -Rom to test file opening too.
-param([string]$Rom,[switch]$Turbo,[switch]$Satellaview,[switch]$SuperGameBoy,[switch]$Type2)
+param([string]$Rom,[switch]$Turbo,[switch]$Satellaview,[switch]$SuperGameBoy,[switch]$Type2,[switch]$Ipl)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $test = Join-Path $root ('target/standalone-test-' + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -84,6 +84,23 @@ try {
         [IO.File]::WriteAllBytes("$test/$file",$gb)
         $options.ArgumentList = '"'+$test+'/'+$file+'"'
         $env:JAVA_TOOL_OPTIONS = '-Dscsnes.prefs=sc-snes-tests/sgb "-Dscsnes.saves='+$test+'/saves" "-Dscsnes.firmware='+$test+'"'
+    } elseif ($Ipl) {
+        # Only the entry at $FFD0 writes the signature to the APU port.
+        $bootstrap = [byte[]]::new(64)
+        $bootstrap[0] = 0xff
+        ([byte[]](0x8f,0x5a,0xf4,0xff)).CopyTo($bootstrap,16)
+        $bootstrap[62] = 0xd0
+        $bootstrap[63] = 0xff
+        [IO.File]::WriteAllBytes("$test/ipl.rom",$bootstrap)
+        $image = [byte[]]::new(32KB)
+        ([byte[]](0x20,2,5,3,1)).CopyTo($image,0x7fd5)
+        $image[0x7ffd] = 0x80
+        # Poll $2140 until the SPC700 responds, then persist the value.
+        ([byte[]](0xad,0x40,0x21,0xc9,0x5a,0xd0,0xf9,0x8f,0,0,0x70,0x80,0xfe)).CopyTo($image,0)
+        $file = 'external IPL.sfc'
+        [IO.File]::WriteAllBytes("$test/$file",$image)
+        $options.ArgumentList = '"'+$test+'/'+$file+'"'
+        $env:JAVA_TOOL_OPTIONS = '-Dscsnes.prefs=sc-snes-tests/ipl "-Dscsnes.saves='+$test+'/saves" "-Dscsnes.firmware='+$test+'"'
     } elseif ($Type2) {
         # The header and reset code stay in bank 0. Only a decoded image
         # lets LDA $82:8000 find the signature and STA $70:0000 save it.
@@ -119,7 +136,7 @@ try {
             Start-Sleep -Milliseconds 200
             $window = Get-Process -Name sc-snes -ErrorAction SilentlyContinue |
                 Where-Object { $_.Path -like "$temp\sc-snes-*\sc-snes.exe" -and
-                    $_.MainWindowTitle -like $(if ($Rom -or $Turbo -or $Satellaview -or $SuperGameBoy -or $Type2) { "$file*sc-snes" } else { 'sc-snes' }) } |
+                    $_.MainWindowTitle -like $(if ($Rom -or $Turbo -or $Satellaview -or $SuperGameBoy -or $Type2 -or $Ipl) { "$file*sc-snes" } else { 'sc-snes' }) } |
                 Select-Object -First 1
             if ($window) { break }
         }
@@ -132,9 +149,9 @@ try {
         }
         Write-Output "$($window.MainWindowTitle) opened in $($watch.ElapsedMilliseconds) ms"
         Start-Sleep -Milliseconds 1100
-        if ($SuperGameBoy -or $Type2) {
+        if ($SuperGameBoy -or $Type2 -or $Ipl) {
             # Wait for autosave even on cold CI runners, then check it after close.
-            if ($SuperGameBoy) { $hash = (Get-FileHash -LiteralPath "$test/$file").Hash.ToLowerInvariant() }
+            if ($SuperGameBoy -or $Ipl) { $hash = (Get-FileHash -LiteralPath "$test/$file").Hash.ToLowerInvariant() }
             $save = "$test/saves/$hash.srm"
             $deadline = $watch.Elapsed.TotalSeconds + 20
             while (!$wrapper.HasExited -and $watch.Elapsed.TotalSeconds -lt $deadline) {
@@ -175,6 +192,11 @@ try {
             $saved = [IO.File]::ReadAllBytes("$test/saves/$hash.srm")
             if ($saved.Length -ne 32KB -or $saved[0] -ne 0x4d -or $saved[1] -ne 0x50) { throw 'BS-X pack did not write SRAM' }
             Write-Output 'OK: BS-X BIOS executed memory pack and persisted SRAM'
+        }
+        if ($Ipl) {
+            $saved = [IO.File]::ReadAllBytes($save)
+            if ($saved.Length -ne 8KB -or $saved[0] -ne 0x5a) { throw 'Missing external IPL signature' }
+            Write-Output 'OK: external IPL reset vector, APU port and CPU SRAM write'
         }
         if ($Type2) {
             $saved = [IO.File]::ReadAllBytes($save)

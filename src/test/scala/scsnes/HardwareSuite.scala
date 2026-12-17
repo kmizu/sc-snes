@@ -588,7 +588,10 @@ class HardwareSuite extends munit.FunSuite:
     try
       Files.write(image,rom())
       val code = new Array[Byte](64)
-      Array(0x8f,0x5a,0xf4,0xff).map(_.toByte).copyToArray(code)
+      code(0) = 0xff.toByte // STOP if reset wrongly starts at $FFC0
+      Array(0x8f,0x5a,0xf4,0xff).map(_.toByte).copyToArray(code,16)
+      code(62) = 0xd0.toByte
+      code(63) = 0xff.toByte
       Files.write(ipl,code)
       val m = new Machine(Cartridge.load(image,dir))
       m.frame(false)
@@ -599,6 +602,22 @@ class HardwareSuite extends munit.FunSuite:
       Files.deleteIfExists(image)
       Files.deleteIfExists(ipl)
       Files.delete(dir)
+  }
+
+  test("SPC700 reset vector selects ARAM and IPL overlay hides writes until disabled") {
+    val code = new Array[Int](64)
+    code(0) = 0x42
+    code(62) = 0x34
+    code(63) = 0x12
+    val spc = new Spc(code)
+    assertEquals(spc.pc,0x1234)
+    Array(0xe8,0x65,0xc5,0xc0,0xff, // write under the overlay
+          0xe5,0xc0,0xff,0xc4,0xf4, // read ROM
+          0x8f,0,0xf1,0xe5,0xc0,0xff,0xc4,0xf5, // read RAM
+          0x8f,128,0xf1,0xe5,0xc0,0xff,0xc4,0xf6,0xff).copyToArray(spc.ram,0x1234)
+    spc.run(128)
+    assertEquals(spc.output.take(3).toList,List(0x42,0x65,0x42))
+    assertEquals(spc.ram(0xffc0),0x65)
   }
 
   test("two 64 KiB DMA transfers into the APU cannot overrun a field of audio") {
@@ -622,6 +641,8 @@ class HardwareSuite extends munit.FunSuite:
     val code = new Array[Int](64)
     Array(0x8f,0x55,0xf2,0x8f,0x12,0xf8,0x8f,0x34,0xf9,
       0xfa,0xf2,0xf4,0xfa,0xf8,0xf5,0xfa,0xf9,0xf6,0xff).copyToArray(code)
+    code(62) = 0xc0
+    code(63) = 0xff
     val spc = new Spc(code)
     for _ <- 1 to 3 do spc.step()
     assertEquals(spc.ram(0xf2),0x55)

@@ -20,6 +20,7 @@ try {
     ./packaging/Test-Standalone.ps1 -Satellaview
     ./packaging/Test-Standalone.ps1 -SuperGameBoy
     ./packaging/Test-Standalone.ps1 -Type2
+    ./packaging/Test-Standalone.ps1 -Ipl
 } finally {
     Pop-Location
 }

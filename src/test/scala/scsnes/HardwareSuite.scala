@@ -367,6 +367,65 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(result,expected)
   }
 
+  test("SETINI changes respect the strobe boundary and never rewind an in-flight read") {
+    for phase <- 0 until 256 by 2; delta <- Seq(-2,0,2,130,2000) do
+      val pads = Array(0x8420,0,0,0,0,0,0,0)
+      val io = new Array[Int](1024)
+      io(0x200) = 1
+      val joy = new JoypadReader(Array.tabulate(2)(new ControllerPort(pads,_)),io)
+      def result = io(0x218) | (io(0x219)<<8)
+      def edge(line: Int) = ((line*1364+phase+130+255) & ~255)-phase
+      val first = edge(225)
+      val second = edge(240)
+      joy.setVblank(0,225,phase)
+      joy.setVblank(first+delta,240,phase)
+      assertEquals(joy.busy,delta >= 0)
+      assertEquals(joy.strobe,delta >= 0 && delta < 128)
+      joy.advance(first+4224)
+      assert(!joy.busy)
+      assertEquals(result,if delta < 0 then 0 else 0x8420)
+      pads(0) = 0x1080
+      joy.advance(second)
+      assert(joy.busy && joy.strobe)
+      joy.advance(second+4224)
+      assertEquals(result,0x1080)
+      assert(!joy.busy)
+  }
+
+  test("Selecting the earlier blank line cannot start a read in the past") {
+    val pads = Array.fill(8)(0x8000)
+    val io = new Array[Int](1024)
+    io(0x200) = 1
+    val joy = new JoypadReader(Array.tabulate(2)(new ControllerPort(pads,_)),io)
+    joy.setVblank(0,240,2)
+    joy.setVblank(225*1364+300,225,2)
+    joy.advance(250*1364)
+    assert(!joy.busy && !joy.strobe)
+    assertEquals(io(0x219),0)
+  }
+
+  test("NMI can postpone automatic input before the line 225 strobe without losing line 240") {
+    for pal <- Seq(false,true) do
+      val image = rom(pal=pal)
+      // Line 225: the first NMI changes SETINI before H=298. At V=230
+      // the IRQ handler snapshots JOY1. The second NMI leaves SETINI set.
+      val main = Array(0xa9,230,0x8d,9,0x42,0x9c,10,0x42,
+        0xa9,0xa1,0x8d,0,0x42,0x58,0xcb,0x80,0xfd)
+      val nmi = Array(0xa9,4,0x8d,0x33,0x21,0x40)
+      val irq = Array(0xad,0x11,0x42,0xad,0x18,0x42,0x85,0,0xad,0x19,0x42,0x85,1,
+        0xa9,1,0x85,2,0x40)
+      main.map(_.toByte).copyToArray(image)
+      nmi.map(_.toByte).copyToArray(image,0x100)
+      irq.map(_.toByte).copyToArray(image,0x200)
+      Array(0,0x81,0,0x80,0,0x82).map(_.toByte).copyToArray(image,0x7ffa)
+      val m = new Machine(Cartridge.parse(image))
+      m.pads(0) = 0x8420
+      m.frame(false)
+      assertEquals(m.wram(2).toInt,1)
+      assertEquals((m.wram(0)&255) | ((m.wram(1)&255)<<8),0)
+      assertEquals(m.read(0x4218) | (m.read(0x4219)<<8),0x8420)
+  }
+
   test("PAL clock, joypad shift order, auto-read and opposing directions") {
     val m = new Machine(Cartridge.parse(rom(pal=true)))
     assertEquals(m.lines,312)

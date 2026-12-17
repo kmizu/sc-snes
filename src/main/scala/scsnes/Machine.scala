@@ -262,7 +262,9 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
           ppu.endLine(line)
         if r == 0x2133 then beforeRegister(t)
         ppu.writeAt(r & 63,v,hdot(t),verticalLine(t),video,previous)
-        if r == 0x2133 then events.setVblank(ppu.height+1)
+        if r == 0x2133 then
+          events.setVblank(ppu.height+1)
+          joy.setVblank(lineStart+t,ppu.height+1,fieldPhase)
     case r if r >= 0x2140 && r <= 0x217f =>
       syncAudioPort()
       apu.input(r & 3) = v
@@ -547,6 +549,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     fieldClocks = 1364*fieldLines + (if short then -4 else if long then 4 else 0)
     frameLines = fieldLines
     events.begin(fieldClocks,ppu.height+1,short,long)
+    joy.setVblank(0,ppu.height+1,fieldPhase)
     audioLimit = fieldClocks
     lineStart = 0
     while line < fieldLines do
@@ -563,7 +566,6 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
         elapsed += 40
         refreshAt = Int.MaxValue
       if line == ppu.height+1 then
-        joy.start(lineStart,fieldPhase)
         ppu.vblank()
       val light = if line <= ppu.height then ports(1).beam(line) else -1
       def detect(): Unit =

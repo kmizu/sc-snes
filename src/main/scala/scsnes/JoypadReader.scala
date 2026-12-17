@@ -7,6 +7,7 @@ package scsnes
 private[scsnes] final class JoypadReader(ports: Array[ControllerPort], io: Array[Int]):
   private var manual, automatic = false
   private var next = Int.MaxValue
+  private var trigger = Int.MaxValue
   private var edge = 0
   private var data = 0
   def busy: Boolean = edge != 0
@@ -22,10 +23,20 @@ private[scsnes] final class JoypadReader(ports: Array[ControllerPort], io: Array
 
   def start(vblank: Int, phase: Int): Unit =
     // First 256-clock boundary at least 130 clocks into vblank.
-    next = vblank + 130 + ((-phase-vblank-130)&255)
+    trigger = vblank + 130 + ((-phase-vblank-130)&255)
+
+  def setVblank(now: Int,firstLine: Int,phase: Int): Unit =
+    // The first 225 or 240 lines are all normal length, even in a
+    // short NTSC field. A started transfer owns its remaining edges.
+    advance(now)
+    start(firstLine*1364,phase)
+    if trigger <= now then trigger = Int.MaxValue
 
   def advance(now: Int): Unit =
-    while now >= next do
+    while now >= next || now >= trigger do
+      if trigger < next then
+        next = trigger
+        trigger = Int.MaxValue
       val enabled = (io(0x200)&1) != 0
       if edge == 1 then
         automatic = false

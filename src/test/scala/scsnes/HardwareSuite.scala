@@ -27,6 +27,53 @@ class HardwareSuite extends munit.FunSuite:
     }
     b
 
+  test("Mosaic starts on the next scanline and shares its vertical phase across BG enables") {
+    val p = new Ppu(false)
+    p.write(0,15)
+    p.write(11,1)
+    p.write(44,1)
+    p.palette(1) = 31
+    p.vram(0x1003) = 255
+    p.write(6,0x32,2)
+    p.write(6,0x31,3)
+    for line <- 3 to 6 do p.draw(line)
+    assertEquals((3 to 6).map(y => p.pixels(y*512) & 0xffffff),Seq(0xff0000,0xff0000,0xff0000,0))
+  }
+
+  test("High resolution mosaic counts pairs of screen pixels") {
+    for mode <- Seq(5,6) do
+      val p = new Ppu(false)
+      p.write(0,15)
+      p.write(5,mode)
+      p.write(6,0x11)
+      p.write(11,1)
+      p.write(44,1)
+      p.write(45,1)
+      p.palette(1) = 31
+      p.vram(0x1001) = 128
+      p.draw(0)
+      assertEquals(p.pixels.take(5).map(_ & 0xffffff).toList,List.fill(4)(0xff0000) :+ 0)
+  }
+
+  test("Mode 7 EXTBG uses BG2 horizontal and BG1 vertical mosaic enables") {
+    for mask <- Seq(1,2,3) do
+      val p = new Ppu(false)
+      p.write(0,15)
+      p.write(5,7)
+      p.write(6,0x10 | mask)
+      p.write(51,64)
+      p.write(44,2)
+      for reg <- Seq(27,30) do
+        p.write(reg,0)
+        p.write(reg,1)
+      p.palette(1) = 31
+      p.vram(8) = 0x100
+      p.draw(0)
+      p.draw(1)
+      assertEquals(p.pixels(1) & 0xffffff,if (mask & 2) != 0 then 0xff0000 else 0)
+      assertEquals(p.pixels(512) & 0xffffff,if (mask & 1) != 0 then 0xff0000 else 0)
+  }
+
   test("16x16 BG3 offset cells repeat horizontally and sample VOFS and VOFS+8 separately") {
     val p = new Ppu(false)
     p.write(0,15)

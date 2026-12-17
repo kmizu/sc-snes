@@ -31,7 +31,14 @@ final class Ppu(pal: Boolean):
   def oddField: Boolean = field != 0
   def interlace: Boolean = hires && interlacedTiming
   def rows: Int = if interlace then 2*height else height
+  // Zero-based line at which the shared vertical mosaic counter reloads.
+  private var mosaicStart = 0
+  private def mosaicRow(line: Int): Int =
+    val size = (r(6) >> 4)+1
+    if line < mosaicStart then mosaicStart-size else line-(line-mosaicStart)%size
+
   def beginFrame(): Unit =
+    mosaicStart = 0
     wideFrame = false
     scanY = -1
     objects.beginFrame()
@@ -101,6 +108,11 @@ final class Ppu(pal: Boolean):
 
   def write(reg: Int, data: Int, y: Int = 0, x: Int = 0): Unit =
     if reg == 0 && (r(0) & 128) != 0 && y == height+1 then oa = original
+    if reg == 6 && (data & 15) != 0 then
+      if (r(6) & 15) == 0 || y == 0 then mosaicStart = y+(data >> 4)+1
+      else if (r(6) >> 4) != (data >> 4) && y > mosaicStart then
+        // Keep the remaining count until the next reload.
+        mosaicStart = mosaicRow(y-1)+(r(6) >> 4)+1
     r(reg) = data
     reg match
       case 2 | 3 =>
@@ -195,8 +207,10 @@ final class Ppu(pal: Boolean):
     val tw = if big || high then 4 else 3
     val th = if big then 4 else 3
     val base = ((r(11+bg/2) >> (4*(bg & 1))) & 15) << 12
-    val mosaic = if (r(6) & (1 << bg)) == 0 then 1 else 1+(r(6) >> 4)
-    val y = (line - line%mosaic) * (if interlace then 2 else 1) + (if interlace then field else 0) + 1
+    val grouped = (r(6) & (1 << bg)) != 0
+    val mosaic = if grouped then (1+(r(6) >> 4)) * (if high then 2 else 1) else 1
+    val row = if grouped then mosaicRow(line) else line
+    val y = row * (if interlace then 2 else 1) + (if interlace && !grouped then field else 0) + 1
     val stride = if lineWidth == 512 && !high then 2 else 1
     val off = mode == 2 || mode == 4 || mode == 6
     val scale = if high then 2 else 1
@@ -244,26 +258,32 @@ final class Ppu(pal: Boolean):
     val dx = clip(signed(matrix(0))-cx)
     val dy = clip(signed(matrix(1))-cy)
     val size = if (r(6) & 1) != 0 then (r(6) >> 4)+1 else 1
-    val row = line - (line-1)%size
+    val extSize = if (r(6) & 2) != 0 then (r(6) >> 4)+1 else 1
+    val row = if (r(6) & 1) != 0 then mosaicRow(line-1)+1 else line
     val sy7 = if (r(26) & 2) != 0 then 255-row else row
     def origin(i: Int,c: Int) =
       (matrix(i)*dx & ~63) + (matrix(i+1)*dy & ~63) + (matrix(i+1)*sy7 & ~63) + (c << 8)
     val u = origin(2,cx)
     val v = origin(4,cy)
-    var x = from
-    while x < end do
-      val col = if lineWidth == 512 then x/2 else x
-      val mx = col-col%size
+    def sample(mx: Int): Int =
       val xx = if (r(26) & 1) != 0 then 255-mx else mx
       val px = (u + matrix(2)*xx) >> 8
       val py = (v + matrix(4)*xx) >> 8
       val outside = ((px | py) & ~1023) != 0 && (r(26) & 128) != 0
       if !outside || (r(26) & 64) != 0 then
         val tile = if outside then 0 else vram(((py & 1016) << 4) | ((px >> 3) & 127)) & 255
-        val c = vram((tile << 6) | ((py & 7) << 3) | (px & 7)) >> 8
-        if c != 0 then plot(0,x,(priority(0) << 20) | (if (r(48) & 1) != 0 then 0x8000 | direct(c,0) else c))
-        if (r(51) & 64) != 0 && (c & 127) != 0 then
-          plot(1,x,(priority(2+(c >> 7)) << 20) | 65536 | (c & 127))
+        vram((tile << 6) | ((py & 7) << 3) | (px & 7)) >> 8
+      else 0
+    var x = from
+    while x < end do
+      val col = if lineWidth == 512 then x/2 else x
+      val mx = col-col%size
+      val c = sample(mx)
+      if c != 0 then plot(0,x,(priority(0) << 20) | (if (r(48) & 1) != 0 then 0x8000 | direct(c,0) else c))
+      if (r(51) & 64) != 0 then
+        val ex = col-col%extSize
+        val e = if ex == mx then c else sample(ex)
+        if (e & 127) != 0 then plot(1,x,(priority(2+(e >> 7)) << 20) | 65536 | (e & 127))
       x += 1
 
   private def sprites(line: Int,priority: Array[Int],from: Int,end: Int): Unit =

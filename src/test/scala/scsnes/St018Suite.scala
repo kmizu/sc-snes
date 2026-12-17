@@ -6,7 +6,7 @@ import java.security.MessageDigest
 
 class St018Suite extends munit.FunSuite:
   private class Core(program: Int*) extends ArmV3:
-    val words = new Array[Int](4096)
+    val words = new Array[Int](4096+2) // two lookahead fetches
     program.copyToArray(words)
     protected def load(a: Int,byte: Boolean): Int =
       val w = words(a >>> 2)
@@ -62,6 +62,42 @@ class St018Suite extends munit.FunSuite:
     assertEquals((0 to 5).map(core.register),Seq(6,7,42,84,0,85))
     assertEquals(core.register(13),512)
     assertEquals(core.words(127),16)
+  }
+
+  test("FIQ preempts IRQ, banks r8, and both return to the interrupted instruction") {
+    val c = new Core(0xe3a08017,0xe321f013,0xe3a00042,0xeafffffe,0,0,
+      0xe25ef004,0xe3a08055,0xe25ef004)
+    c.irqLine = true
+    c.fiqLine = true
+    c.run(2)
+    assertEquals(c.register(15),8)
+    c.run(1)
+    assertEquals(c.statusWord,0xd1)
+    assertEquals(c.register(15),28)
+    assertEquals(c.register(14),12)
+    c.fiqLine = false
+    c.run(1)
+    assertEquals(c.register(8),85)
+    c.run(1)
+    assertEquals(c.register(8),23)
+    assertEquals(c.statusWord,0x13)
+    c.run(1)
+    assertEquals(c.statusWord,0x92)
+    assertEquals(c.register(15),24)
+    assertEquals(c.register(14),12)
+    c.irqLine = false
+    c.run(2)
+    assertEquals(c.statusWord,0x13)
+    assertEquals(c.register(0),66)
+  }
+
+  test("ARM stores cannot replace prefetched instructions until a branch refills the pipeline") {
+    val c = new Core(0xe59f000c,0xe58f0000,0xe1a00000,0xe3a01001,0xeafffffd,0xe3a01002)
+    c.run(4)
+    assertEquals(c.words(3),0xe3a01002)
+    assertEquals(c.register(1),1)
+    c.run(2)
+    assertEquals(c.register(1),2)
   }
 
   test("ARM unaligned LDR rotates, STR aligns and SWPB exchanges only the selected byte") {
@@ -135,6 +171,46 @@ class St018Suite extends munit.FunSuite:
       assertEquals(m.read(0x003804),0x80)
       m.write(0x700055,0x6a)
       assertEquals(m.read(0xf00055),0x6a)
+    }
+  }
+
+  test("ST018 unmapped reads expose the actual fetch from internal RAM") {
+    usingBoard(false) { m =>
+      val image = new Array[Byte](0x28000)
+      ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().put(Array(
+        0xe3a00202,0xe3a0120e,0xe28f2008, // unmapped address, RAM base, payload
+        0xe8920038,0xe8810038,0xe1a0f001, // copy three words and execute from RAM
+        0xe5906000,0xeafffffe,0x12345678))
+      val arm = new St018(m.cart,image)
+      arm.run(66000)
+      assertEquals(arm.register(6),0x12345678)
+    }
+  }
+
+  test("ST018 timer commits all three bytes, counts elapsed cycles and stops at zero") {
+    usingBoard(false) { m =>
+      val image = new Array[Byte](0x28000)
+      ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().put(Array(
+        0xe3a01101,0xe3a00005,0xe5c10020,0xe3a00002,0xe5c10024,
+        0xe3a00001,0xe5c10028,0xe5c1002c,0xeafffffe))
+      val arm = new St018(m.cart,image)
+      var last = 0
+      def advanceTo(cycles: Int): Unit =
+        val master = (((65536L+cycles)*21477272+21439999)/21440000).toInt
+        arm.run(master-last)
+        last = master
+      advanceTo(11)
+      assertEquals(arm.timerCount,0)
+      advanceTo(12)
+      assertEquals(arm.timerCount,0x10205)
+      advanceTo(13)
+      assertEquals(arm.timerCount,0x10204)
+      advanceTo(12+0x10204)
+      assertEquals(arm.timerCount,1)
+      advanceTo(12+0x10205)
+      assertEquals(arm.timerCount,0)
+      advanceTo(12+0x10209)
+      assertEquals(arm.timerCount,0)
     }
   }
 

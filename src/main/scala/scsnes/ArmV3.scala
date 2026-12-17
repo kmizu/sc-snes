@@ -13,6 +13,10 @@ private[scsnes] abstract class ArmV3:
   private var bank = 3
   private var psr = 0xd3
   private var pc8, shiftCarry, cost = 0
+  private var decode, fetched = 0
+  private var refill = true
+  protected def fetchBus: Int = fetched
+  private[scsnes] var irqLine, fiqLine = false
   private val N = 0x80000000
   private val Z = 0x40000000
   private val C = 0x20000000
@@ -26,6 +30,10 @@ private[scsnes] abstract class ArmV3:
     banks.foreach(a => java.util.Arrays.fill(a,0))
     bank = 3
     psr = 0xd3
+    refill = true
+    fetched = 0
+    irqLine = false
+    fiqLine = false
 
   private def modeIndex(m: Int): Int = (m & 31) match
     case 0x10 => 0
@@ -48,6 +56,7 @@ private[scsnes] abstract class ArmV3:
     psr = if next >= 0 then value else (value & ~31) | (psr & 31)
 
   private def branch(to: Int): Unit =
+    refill = true
     regs(15) = to & ~3
     cost += 2
   private def exception(mode: Int,vector: Int): Unit =
@@ -212,10 +221,26 @@ private[scsnes] abstract class ArmV3:
 
   private[scsnes] def stepArm(): Int =
     val address = regs(15)
-    val op = load(address,false)
     pc8 = address+8
-    regs(15) = address+4
     cost = 1
+    // Both interrupt modes save the unexecuted instruction address + 4.
+    if fiqLine && (psr & 64) == 0 then
+      exception(0x11,0x1c)
+      psr |= 64
+      return cost
+    if irqLine && (psr & 128) == 0 then
+      exception(0x12,0x18)
+      return cost
+    // A store can change instruction RAM without changing the two words
+    // already in the pipeline. Only a PC write discards those words.
+    if refill then
+      decode = load(address,false)
+      fetched = load(address+4,false)
+      refill = false
+    val op = decode
+    decode = fetched
+    fetched = load(pc8,false)
+    regs(15) = address+4
     if passes(op >>> 28) then
       val rn = (op >> 16)&15
       val rd = (op >> 12)&15

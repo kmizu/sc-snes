@@ -11,7 +11,9 @@ private[scsnes] final class St018(cart: Cartridge,image: Array[Byte]) extends Ar
   private var incoming,outgoing = -1
   private var held,signal = false
   private var delay = 65536
-  private var timer,reload,budget = 0
+  private var timer,reload,remaining = 0
+  private var pendingTimer = -1
+  private[scsnes] def timerCount: Int = timer
   private var fraction = 0L
   private val rate = if cart.pal then 21281370 else 21477272
   private def status =
@@ -42,7 +44,8 @@ private[scsnes] final class St018(cart: Cartridge,image: Array[Byte]) extends Ar
             signal = false
             timer = 0
             reload = 0
-            budget = 0
+            remaining = 0
+            pendingTimer = -1
             delay = 65536
           held = reset
         case _ => ()
@@ -67,7 +70,7 @@ private[scsnes] final class St018(cart: Cartridge,image: Array[Byte]) extends Ar
       case 32 => status
       case _ => 0
     case 3 => 0x40404001
-    case _ => memory(image,(register(15)+4) & 0x1ffff,false)
+    case _ => fetchBus
 
   protected def store(address: Int,data: Int,byte: Boolean): Unit = (address >>> 29) match
     case 7 =>
@@ -84,23 +87,30 @@ private[scsnes] final class St018(cart: Cartridge,image: Array[Byte]) extends Ar
       case n @ (32 | 36 | 40) =>
         val shift = (n-32)*2
         reload = (reload & ~(255 << shift)) | ((data & 255) << shift)
-      case 44 => timer = reload
+      case 44 => pendingTimer = reload
       case _ => ()
     case _ => ()
 
   def run(clocks: Int): Unit =
     if held then return
     fraction += clocks.toLong * 21440000
-    budget += (fraction/rate).toInt
+    var budget = (fraction/rate).toInt
     fraction %= rate
     if delay > 0 then
       val elapsed = budget.min(delay)
       delay -= elapsed
       budget -= elapsed
     while budget > 0 do
-      val cycles = stepArm()
-      budget -= cycles
-      if timer > 0 then timer = (timer-cycles).max(0)
+      if remaining == 0 then remaining = stepArm()
+      val elapsed = budget.min(remaining)
+      remaining -= elapsed
+      budget -= elapsed
+      if timer > 0 then timer = (timer-elapsed).max(0)
+      // Commit a timer write at the store boundary. No verified expiry
+      // signal is known, so the counter saturates without asserting IRQ.
+      if remaining == 0 && pendingTimer >= 0 then
+        timer = pendingTimer
+        pendingTimer = -1
 
 private[scsnes] object St018:
   def firmware(dir: Path): Option[Array[Byte]] =

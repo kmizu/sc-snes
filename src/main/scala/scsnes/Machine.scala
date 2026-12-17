@@ -222,6 +222,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       waddr = (waddr+1) & 131071
       b
     case r if r >= 0x2188 && r <= 0x2199 && receiver != null => receiver.read(r)
+    case r if r >= 0x219a && r <= 0x219f && receiver != null => if r == 0x219a then 16 else 0
     case 0x2800 if cart.rtc.isDefined => (busValue & 0xf0) | cart.rtc.get.read()
     case 0x4016 | 0x4017 =>
       syncJoy()
@@ -266,7 +267,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     case 0x2182 => waddr = (waddr & 0x100ff) | (v << 8)
     case 0x2183 => waddr = (waddr & 65535) | ((v & 1) << 16)
     case r if r >= 0x2188 && r <= 0x2199 && receiver != null =>
-      if r == 0x2197 then syncAudioPort()
+      if r == 0x2197 || r == 0x2199 then syncAudioPort()
       receiver.write(r,v)
     case 0x2801 => cart.rtc.foreach(_.write(v))
     case 0x4016 =>

@@ -60,6 +60,50 @@ class SatellaviewSuite extends munit.FunSuite:
       finally m.closeReceiver()
     }
 
+  test("MN88821 clocks MSB first, aborts on deselect and switches between synchronized stereo broadcasts"):
+    temp { root =>
+      import javax.sound.sampled.*
+      val format = new AudioFormat(32000f,16,2,true,false)
+      for (name,base) <- Seq("soundlink.wav" -> 100,"soundlink34.wav" -> 200) do
+        val wave = Array.tabulate[Byte](128)(i => if i%2 == 0 then (base+i/4).toByte else 0)
+        Using.resource(new AudioInputStream(new java.io.ByteArrayInputStream(wave),format,32)) { in =>
+          AudioSystem.write(in,AudioFileFormat.Type.WAVE,root.resolve(name).toFile)
+        }
+      val r = new BsReceiver(root)
+      val d = new Dsp(new Array[Int](65536))
+      d.samples = 1
+      def sample(): Int =
+        java.util.Arrays.fill(d.pcm,0.toByte)
+        r.mix(d,0)
+        d.pcm(0) & 255
+      def send(word: Int,n: Int = 16): Int =
+        r.write(0x2199,64)
+        var result = 0
+        for i <- 0 until n do
+          val bit = ((word >> (n-1-i)) & 1)*128
+          r.write(0x2199,bit)
+          r.write(0x2199,bit+1)
+          r.write(0x2199,bit+1)
+          result = result*2 + (r.read(0x2199) >> 7)
+        r.write(0x2199,64)
+        result
+      try
+        r.write(0x2197,0)
+        assertEquals(send(0x88),65535)
+        assertEquals(sample(),100)
+        r.write(0x2194,1)
+        assertEquals(send(0,24),0xe00000)
+        send(0x88,15)
+        assertEquals(sample(),101)
+        send(0x0088)
+        assertEquals(sample(),202)
+        send(0x0180)
+        assertEquals(sample(),203)
+        send(0)
+        assertEquals(sample(),104)
+      finally r.close()
+    }
+
   private def code(bytes: Array[Byte],at: Int,data: Int*): Unit =
     data.iterator.map(_.toByte).copyToArray(bytes,at)
   private def bios: Array[Byte] =

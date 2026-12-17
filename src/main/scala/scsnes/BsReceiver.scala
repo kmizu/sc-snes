@@ -11,9 +11,33 @@ private[scsnes] final class BsReceiver(directory: Path,clock: Clock = Clock.syst
   private val registers = new Array[Int](6)
   registers(3) = 0x80
   private val radio = new SoundLink(directory.resolve("soundlink.wav"))
-  def close(): Unit = radio.close()
+  private val alternate = new SoundLink(directory.resolve("soundlink34.wav"))
+  private val decoder = new Array[Int](9)
+  private var bits, word = 0
+  private var serialIn = 128
+  def close(): Unit =
+    radio.close()
+    alternate.close()
   def mix(dsp: Dsp,start: Int): Unit =
-    radio.mix(dsp.pcm,start,dsp.samples,(registers(3) & 128) != 0)
+    val mute = (registers(3) & 128) != 0
+    val secondary = (decoder(0) & 128) != 0
+    radio.mix(dsp.pcm,start,dsp.samples,mute || secondary)
+    alternate.mix(dsp.pcm,start,dsp.samples,mute || !secondary)
+
+  private def resetSerial(): Unit =
+    bits = 0
+    word = 0
+    serialIn = 128
+
+  // MN88821: active-low select, sample bit 7 on rising edges of bit 0.
+  private def serial(value: Int): Unit =
+    if (registers(0) & 1) == 0 || (value & 64) != 0 then resetSerial()
+    else if (value & 1) != 0 && (registers(5) & 1) == 0 then
+      serialIn = if bits < 3 then 128 else 0
+      if bits < 16 then word = word*2 + ((value >> 7) & 1)
+      bits = (bits+1).min(24)
+      if bits == 16 && (word >> 8) < decoder.length then
+        decoder(word >> 8) = word & 255
 
   private val streams = Array.fill(2)(new Stream)
   private val second = 21477272
@@ -116,9 +140,12 @@ private[scsnes] final class BsReceiver(directory: Path,clock: Clock = Clock.syst
       case 0x2195 => 0
       case 0x2196 => 0x10
       case 0x2198 => registers(4) | 128
-      case 0x2199 => registers(5) & 127
+      case 0x2199 => (registers(5) & 127) | serialIn
       case _ => registers(i-12)
   def write(port: Int,value: Int): Unit =
     val i = port-0x2188
     if i < 12 then streams(i/6).write(i%6,value)
-    else registers(i-12) = if port == 0x2194 then value & 15 else value
+    else
+      if port == 0x2199 then serial(value)
+      if port == 0x2194 && (value & 1) == 0 then resetSerial()
+      registers(i-12) = if port == 0x2194 then value & 15 else value

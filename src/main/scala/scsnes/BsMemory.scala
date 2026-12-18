@@ -15,52 +15,112 @@ final class BsMemory(image: Array[Byte]):
   private val info = Array(0x4d,0x50,0,0x10 | Integer.numberOfTrailingZeros(data.length/1024),0,0,0,0,0,0)
   private var status = 0x80
   private var pending, mode = 0
-  private var identity = false
+  // Type 1 command sequencing and register layout:
+  // https://raw.githubusercontent.com/ares-emulator/ares/master/ares/sfc/slot/bsmemory/bsmemory.cpp
+  private val pages = Array.ofDim[Int](2,256)
+  private val locks = new Array[Boolean](data.length >> 16)
+  private val reported = Array.fill(locks.length)(true)
+  private val failed = new Array[Boolean](locks.length)
+  private var page, first, remaining = 0
+  private var firstOdd = false
   def reset(): Unit =
-    status = 0x80
+    clearErrors()
     pending = 0
+    remaining = 0
     mode = 0
-    identity = false
+    page = 0
+    java.util.Arrays.fill(reported,true)
+
+  private def clearErrors(): Unit =
+    status = 0x80
+    java.util.Arrays.fill(failed,false)
 
   def read(address: Int): Int =
     val offset = address & mask
     mode match
       case 0x70 => status
-      case 0x71 => if (offset & 7) == 2 then 0xc0 else status
-      case 0x75 if offset >= 0xff00 && offset < 0xff14 && (offset & 1) == 0 =>
-        info((offset-0xff00)/2)
+      case 0x71 =>
+        val block = offset >> 16
+        (offset & 65535) match
+          case 2 => (if reported(block) then 0x80 else 0xc0) | (if failed(block) then 32 else 0)
+          case 4 => 0x80 | page | (if status != 0x80 then 32 else 0)
+          case _ => 0
+      case 0x75 => pages(page)(offset & 255)
+      case 0x90 =>
+        if offset == 0 then 0xb0
+        else if offset == 1 then (if data.length <= 0x100000 then 0xa8 else 0x88)
+        else if (offset & 7) == 2 then 0x63 else 0x20
       case _ => data(offset) & 255
 
-  // Type 1 pack. A confirmed erase affects a whole 64 KiB sector (or
-  // all sectors), whereas programming only pulls individual bits low.
+  private def program(offset: Int,value: Int,writable: Boolean): Unit =
+    if !writable then
+      failed(offset >> 16) = true
+      status |= 0x12
+    else
+      val b = (data(offset) & value).toByte
+      if b != data(offset) then
+        data(offset) = b
+        dirty = true
+
   def write(address: Int,value: Int,writable: Boolean): Unit =
     val offset = address & mask
+    val block = offset >> 16
+    if remaining > 0 then
+      pages(page)(offset & 255) = value
+      remaining -= 1
+      return
     val previous = pending
     pending = 0
     previous match
       case 0x10 | 0x40 =>
-        if writable then
-          val b = (data(offset) & value).toByte
-          if b != data(offset) then
-            data(offset) = b
-            dirty = true
-        else status |= 0x12
+        program(offset,value,writable)
         mode = 0x70
-      case 0x20 | 0xa7 | 0x97 =>
-        if value != 0xd0 || !writable then status |= 0x22
+      case 0x20 | 0xa7 =>
+        if value != 0xd0 || !writable then
+          status |= 0x22
+          failed(block) = true
         else
-          val base = if previous == 0x20 then offset & ~65535 else 0
-          val length = if previous == 0x20 then 65536 else data.length
-          java.util.Arrays.fill(data,base,base+length,0xff.toByte)
+          val start = if previous == 0x20 then block else 0
+          val end = if previous == 0x20 then block+1 else locks.length
+          java.util.Arrays.fill(data,start << 16,end << 16,0xff.toByte)
+          java.util.Arrays.fill(locks,start,end,false)
+          java.util.Arrays.fill(reported,start,end,false)
           dirty = true
         mode = 0x70
-      case 0x38 => identity = value == 0xd0
-      case 0x72 if value == 0x75 && identity => mode = 0x75
+      case 0x38 | 0x77 | 0x97 =>
+        if value != 0xd0 then status |= 0x30
+        else if previous == 0x97 then Array.copy(locks,0,reported,0,locks.length)
+        else if previous == 0x38 then
+          for i <- info.indices do pages(page)(2*i) = info(i)
+          page ^= 1
+        else if writable then
+          locks(block) = true
+          reported(block) = true
+        else
+          failed(block) = true
+          status |= 0x12
+      case 0x74 => pages(page)(offset & 255) = value
+      case 0xe0 | 0x0c =>
+        first = value
+        firstOdd = (offset & 1) != 0
+        pending = previous | 0x100
+      // Counts encode length minus one. Load is little endian, while
+      // page program selects the byte lanes by the first address.
+      case 0x1e0 => remaining = 1 + first + (value << 8)
+      case 0x10c =>
+        val count = if firstOdd then (first << 8) | value else first | (value << 8)
+        var i = 0
+        while i <= count do
+          program((offset+i)&mask,pages(page)((offset+i)&255),writable)
+          i += 1
+        page ^= 1
+        mode = 0x70
       case _ => value match
-        case 0xff => reset()
-        case 0x50 => status = 0x80
-        case 0x70 | 0x71 => mode = value
-        case 0x38 | 0x72 | 0x10 | 0x40 | 0x20 | 0xa7 | 0x97 => pending = value
+        case 0xff => mode = 0
+        case 0x50 => clearErrors()
+        case 0x70 | 0x71 | 0x75 | 0x90 => mode = value
+        case 0x72 => page ^= 1
+        case 0x38 | 0x77 | 0x74 | 0xe0 | 0x0c | 0x10 | 0x40 | 0x20 | 0xa7 | 0x97 => pending = value
         case _ => ()
 
 final case class BsMedia(mcc: Boolean, direct: Option[Mapping], pack: Option[BsMemory])

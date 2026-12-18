@@ -279,6 +279,82 @@ class SatellaviewSuite extends munit.FunSuite:
     }
   }
 
+  test("BS flash lock status refresh never erases the pack or dirties a save") {
+    val image = Array.tabulate[Byte](0x100000)(i => i.toByte)
+    val pack = new BsMemory(image)
+    def cmd(bytes: Int*) = bytes.foreach(pack.write(0,_,true))
+    cmd(0x97,0xd0)
+    assert(!pack.dirty)
+    assert(pack.data.sameElements(image))
+    cmd(0x77)
+    pack.write(0x10000,0xd0,true)
+    pack.reset()
+    cmd(0x97,0xd0,0x71)
+    assertEquals(pack.read(2),0xc0)
+    assertEquals(pack.read(0x10002),0x80)
+    assertEquals(pack.read(10),0)
+    assert(!pack.dirty)
+    cmd(0x20)
+    pack.write(0x10000,0xd0,true)
+    cmd(0x97,0xd0,0x71)
+    assertEquals(pack.read(0x10002),0xc0)
+    assertEquals(pack.data(0x10000),(-1).toByte)
+    assertEquals(pack.data(0),0.toByte)
+  }
+
+  test("BS flash page buffers isolate command bytes and wrap across a sector boundary") {
+    val pack = new BsMemory(Array.fill[Byte](0x100000)(-1))
+    def cmd(bytes: Int*) = bytes.foreach(pack.write(0,_,true))
+    val bytes = List(0xff,0x97,0xd0,0x10)
+    cmd(0xe0,3,0)
+    bytes.zipWithIndex.foreach((v,i) => pack.write(254+i,v,true))
+    cmd(0x72,0x74)
+    pack.write(0xfe,0x44,true)
+    cmd(0x75)
+    assertEquals(pack.read(0xfffe),0x44)
+    cmd(0x72,0x75)
+    assertEquals((0 until 4).map(i => pack.read(254+i)).toList,bytes)
+    assert(!pack.dirty)
+    cmd(0x0c)
+    pack.write(0xffff,0,true)
+    pack.write(0xfffe,3,true)
+    cmd(0x71)
+    assertEquals(pack.read(4)&1,1)
+    cmd(0xff)
+    assertEquals((0 until 4).map(i => pack.read(0xfffe+i)).toList,bytes)
+    assertEquals(pack.read(0x10002),255)
+    cmd(0x0c,0)
+    pack.write(0x200fe,0,false)
+    assertEquals(pack.read(0)&16,16)
+    cmd(0xff)
+    assertEquals(pack.read(0x200fe),255)
+  }
+
+  test("MCC exposes flash IDs and transfers a wrapped page through mirrored banks") {
+    withPack { (dir,c) =>
+      val m = new Machine(c)
+      def cmd(bytes: Int*) = bytes.foreach(m.write(0xc00000,_))
+      for bank <- Seq(12,13,14) do m.write((bank << 16) | 0x5000,128)
+      cmd(0x90)
+      assertEquals(m.read(0xc00000),0xb0)
+      assertEquals(m.read(0xc00001),0xa8)
+      cmd(0xe0,0,1)
+      for i <- 0 to 256 do m.write(0xc10000+i,if i == 256 then 0x42 else i)
+      cmd(0x0c,0)
+      m.write(0xc12000,1)
+      cmd(0x97,0xd0,0xff)
+      assertEquals(m.read(0xd12000),0x42)
+      assertEquals(m.read(0xd12001),1)
+      assertEquals(m.read(0xd120fe),254)
+      assertEquals(m.read(0xd12100),0x42)
+      assertEquals(m.read(0xd12101),255)
+      c.save(dir)
+      val saved = Files.readAllBytes(dir.resolve(c.pack.get.id+".bsflash"))
+      assertEquals(saved(0x12000),0x42.toByte)
+      assert(Files.readAllBytes(dir.resolve("game.bs")).sameElements(pack()))
+    }
+  }
+
   test("flash ID, write protection, one-way programming, sector erase, chip erase and independent saves") {
     withPack { (dir,c) =>
       val m = new Machine(c)

@@ -13,6 +13,41 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
   private var dspAddress, aux0, aux1 = 0
   private[scsnes] var a, x, y, p, s = 0
   private var debt, extra = 0
+  // Only the last instruction can extend past the host deadline, and
+  // a word store can expose at most two separate port writes.
+  private val portDelay, portAddress, portData = new Array[Int](2)
+  private var pendingPorts = 0
+  private var budget = Int.MaxValue
+
+  private def publish(address: Int,value: Int): Unit =
+    if address == 0xf1 then
+      if (value & 16) != 0 then
+        input(0) = 0; input(1) = 0
+      if (value & 32) != 0 then
+        input(2) = 0; input(3) = 0
+    else output(address-0xf4) = value
+
+  private def portWrite(address: Int,value: Int): Unit =
+    val delay = elapsed+waits-budget
+    if delay <= 0 then publish(address,value)
+    else
+      portDelay(pendingPorts) = delay
+      portAddress(pendingPorts) = address
+      portData(pendingPorts) = value
+      pendingPorts += 1
+
+  private def advancePorts(clocks: Int): Unit =
+    var i = 0
+    var kept = 0
+    while i < pendingPorts do
+      if portDelay(i) <= clocks then publish(portAddress(i),portData(i))
+      else
+        portDelay(kept) = portDelay(i)-clocks
+        portAddress(kept) = portAddress(i)
+        portData(kept) = portData(i)
+        kept += 1
+      i += 1
+    pendingPorts = kept
   // The IPL overlay is enabled at reset. Fetch its little-endian vector.
   var pc = bootstrap(62) | (bootstrap(63) << 8)
   private var control = 128
@@ -42,6 +77,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
       test = 0x0a
 
   def run(clocks: Int): Unit =
+    if pendingPorts > 0 then advancePorts(clocks)
     debt += clocks
     while debt > 0 do
       if hostIdle then
@@ -50,7 +86,9 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
       else if halted && flatBus == null then
         advanceHalt(debt)
         debt = 0
-      else debt -= execute(flatBus == null)
+      else
+        budget = debt
+        debt -= execute(flatBus == null)
 
   // The DSP shares ARAM with the CPU. Even a plain RAM store can
   // coincide with a sample fetch or echo write in the same instruction.
@@ -155,10 +193,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
     t match
       case 240 => writeTest(v)
       case 241 =>
-        if (v & 16) != 0 then
-          input(0) = 0; input(1) = 0
-        if (v & 32) != 0 then
-          input(2) = 0; input(3) = 0
+        if (v & 48) != 0 then portWrite(t,v)
         var i = 0
         while i < 3 do
           if ((v & ~control) & (1 << i)) != 0 then
@@ -170,7 +205,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
       case 248 => aux0 = v
       case 249 => aux1 = v
       case 250 | 251 | 252 => target(t-250) = v
-      case 244 | 245 | 246 | 247 => output(t-244) = v
+      case 244 | 245 | 246 | 247 => portWrite(t,v)
       case _ => ()
   private def next(): Int =
     val v = read(pc)
@@ -247,7 +282,10 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
   private def move(at: Int,v: Int): Unit =
     read(at) // MOV stores first read the destination, including clear-on-read counters
     write(at,v)
-  def step(): Int = execute(false)
+  def step(): Int =
+    if pendingPorts > 0 then advancePorts(Int.MaxValue)
+    budget = Int.MaxValue
+    execute(false)
 
   private def execute(scheduled: Boolean): Int =
     elapsed = 0

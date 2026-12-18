@@ -2677,6 +2677,55 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(cart.linearRom(131072),0x78)
   }
 
+  test("65C816 reads a mirrored APUIO port before and after the SPC700 write completes") {
+    for pal <- Seq(false,true); port <- 0 to 3 do
+      val image = rom(pal=pal)
+      Array(0xad,0x7c+port,0x21,0x85,0,0xea,0xea,0xad,0x40+port,0x21,0x85,1,0xdb)
+        .map(_.toByte).copyToArray(image)
+      val m = new Machine(Cartridge.parse(image))
+      m.apu.pc = 0x200
+      // Four NOPs then MOV dp,#imm. The first LDA falls inside the
+      // store, the second after its final bus cycle (SPC clock 13).
+      Array(0,0,0,0,0x8f,0x69,0xf4+port,0xff).copyToArray(m.apu.ram,0x200)
+      m.frame(false)
+      assertEquals(m.wram.take(2).map(_ & 255).toList,List(0,0x69),s"$pal $port")
+  }
+
+  test("SPC700 MOVW publishes each port byte at its own write cycle across host slices") {
+    val ticks = Array(1,2,5,10)
+    for internal <- 0 to 3; external <- 0 to 3; port <- 0 to 2 do
+      val spc = new Spc()
+      spc.pc = 0x200
+      spc.a = 0x35
+      spc.y = 0x79
+      Array(0x8f,10 | (internal << 6) | (external << 4),0xf0,0xda,0xf4+port,0xff)
+        .copyToArray(spc.ram,0x200)
+      // MOV TEST,#imm takes five clocks. MOVW fetches two bytes in
+      // RAM, reads the first port, then writes A and Y in order.
+      val low = 5+2*ticks(external)+2*ticks(internal)
+      val high = low+ticks(internal)
+      for clock <- 1 to high do
+        spc.run(1)
+        assertEquals(spc.output(port),if clock >= low then 0x35 else 0,s"$internal $external $port $clock")
+        assertEquals(spc.output(port+1),if clock >= high then 0x79 else 0)
+  }
+
+  test("SPC700 CONTROL clears host data received before the write but not after it") {
+    for mask <- Seq(16,32,48) do
+      val spc = new Spc()
+      spc.pc = 0x200
+      Array(0x8f,mask,0xf1,0xff).copyToArray(spc.ram,0x200)
+      java.util.Arrays.fill(spc.input,1)
+      spc.run(4)
+      assertEquals(spc.input.toList,List.fill(4)(1))
+      java.util.Arrays.fill(spc.input,2)
+      spc.run(1)
+      for i <- 0 to 3 do assertEquals(spc.input(i),if (mask & (16 << (i/2))) != 0 then 0 else 2)
+      java.util.Arrays.fill(spc.input,3)
+      spc.run(20)
+      assertEquals(spc.input.toList,List.fill(4)(3))
+  }
+
   test("SPC700 SLEEP and STOP never emit a DSP sample ahead of the host clock") {
     for op <- Seq(0xef,0xff); internal <- 0 to 3; external <- 0 to 3 do
       val spc = new Spc()

@@ -51,7 +51,9 @@ final class Dsp(ram: Array[Int]):
   private var endLatch, envLatch, outLatch = 0
   private val dry, send, wet = new Array[Int](2)
   def write(addr: Int, value: Int): Unit =
-    reg(addr) = if addr == 0x7c then 0 else value
+    // ENDX writes clear the DSP's flags immediately. The SPC700 can
+    // still read its own byte until the next voice publishes the latch.
+    reg(addr) = value
     if addr == 0x4c then pending = value
     if addr == 0x7c then endLatch = 0
     if (addr & 15) == 8 then envLatch = value
@@ -173,7 +175,6 @@ final class Dsp(ram: Array[Int]):
         if frac >= 0x4000 then decode()
         frac = ((frac & 0x3fff)+pitch).min(0x7fff)
       else
-        endLatch = reg(0x7c)
         if looped then endLatch |= bit
         if delay == 5 then endLatch &= ~bit
       val sample = (output*signed(base+side)) >> 7

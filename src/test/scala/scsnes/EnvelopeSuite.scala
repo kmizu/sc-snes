@@ -1,6 +1,62 @@
 package scsnes
 
 class EnvelopeSuite extends munit.FunSuite:
+  test("ENDX readback retains the written byte until the next voice publishes cleared flags") {
+    for phase <- 0 until 32 do
+      val d = new Dsp(new Array[Int](65536))
+      d.advance(phase)
+      d.write(0x7c,0xa5)
+      for delta <- 0 until 32 do
+        val published = (0 until delta).exists { i =>
+          val slot = (phase+i)%32
+          slot <= 23 && slot%3 == 2
+        }
+        assertEquals(d.reg(0x7c),if published then 0 else 0xa5,s"phase=$phase delta=$delta")
+        d.advance(1)
+  }
+
+  test("Looping BRR voices accumulate ENDX flags after a write without recycling the CPU byte") {
+    val ram = new Array[Int](65536)
+    ram(0x101) = 2
+    ram(0x103) = 2
+    ram(0x200) = 3 // one silent block, END + LOOP
+    val d = new Dsp(ram)
+    d.write(0x5d,1)
+    d.write(0x6c,0x20)
+    for n <- 0 until 8 do d.write(16*n+3,0x10)
+    d.write(0x4c,255)
+    d.advance(16*32)
+    assertEquals(d.reg(0x7c),255)
+    d.write(0x7c,0xaa)
+    d.advance(3)
+    assertEquals(d.reg(0x7c),0)
+    var flags = 0
+    for _ <- 0 until 16*32 do
+      d.advance(1)
+      val next = d.reg(0x7c)
+      if next != flags then
+        assertEquals(next,2*flags+1)
+        flags = next
+    assertEquals(flags,255)
+  }
+
+  test("SPC700 reads ENDX through DSPDATA across the echo gap, including address mirrors") {
+    val s = new Spc()
+    s.pc = 0x200
+    Seq(0x8f,0x7c,0xf2,0x8f,0x5a,0xf3,0xe4,0xf3,0x8f,0xfc,0xf2,0xe4,0xf3,0xe4,0xf3)
+      .zipWithIndex.foreach((op,i) => s.ram(s.pc+i) = op)
+    s.dsp.advance(14)
+    assertEquals(s.step(),5)
+    assertEquals(s.step(),5) // write after phase 23
+    assertEquals(s.step(),3)
+    assertEquals(s.a,0x5a)
+    s.step()
+    s.step() // phase 2 of next sample has published the cleared flags
+    assertEquals(s.a,0)
+    s.step()
+    assertEquals(s.a,0)
+  }
+
   private def synth(gain: Int): Dsp =
     val d = new Dsp(new Array[Int](65536))
     d.write(0x6c,0x20)
@@ -16,6 +72,24 @@ class EnvelopeSuite extends munit.FunSuite:
       d.advance(1)
       for n <- 0 until 8 do
         assertEquals(d.reg(16*n+8),if phase >= 4+3*n then 20+n else 0,s"voice=$n phase=$phase")
+  }
+
+  test("OUTX and ENVX writes can replace the shared pending value for a different voice") {
+    for n <- 0 until 8; offset <- Seq(8,9); distance <- 0 to 3 do
+      val d = new Dsp(new Array[Int](65536))
+      val publish = n*3 + (if offset == 8 then 4 else 3)
+      val source = ((n+1)%8)*16+offset
+      val target = n*16+offset
+      d.advance(publish-distance)
+      d.write(source,0x5a)
+      d.advance(distance)
+      assertEquals(d.reg(target),0)
+      d.advance(1)
+      // The internal sample is captured two clocks before publication.
+      assertEquals(d.reg(target),if distance < 2 then 0x5a else 0,
+        s"voice=$n offset=$offset distance=$distance")
+      d.advance(32)
+      assertEquals(d.reg(target),0)
   }
 
   test("GAIN linear and exponential decrease, linear and bent increase, clipping and hold") {

@@ -1682,10 +1682,77 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(0xbf6012),0xa5)
   }
 
+  test("Super FX host register pairs commit the last shared low byte on high writes") {
+    val m = board(0x20,0x13)
+    for n <- 0 until 14 do
+      val addr = 0x3000+2*n
+      m.write(addr,0x55)
+      m.write(addr+1,0xaa)
+      m.write(addr,0x33)
+      assertEquals(m.read(addr),0x55)
+      m.write(0xbf3400+2*((n+1)%14),n+1)
+      m.write(0x3039,1)
+      assertEquals(m.read(addr+1),0xaa)
+      m.write(addr+1,0x42)
+      assertEquals(m.read(addr),n+1)
+      assertEquals(m.read(addr+1),0x42)
+  }
+
+  test("Super FX R14 and R15 defer ROM fetch and execution until their high bytes arrive") {
+    for speed <- 0 to 1 do
+      val m = board(0x20,0x13)
+      m.write(0x3039,speed)
+      m.write(0x303a,16)
+      m.write(0x301c,2)
+      assertEquals(m.read(0x3030) & 64,0)
+      m.write(0x3430,0)
+      m.write(0x341d,0)
+      m.expansion.run(5-speed)
+      assertEquals(m.read(0x3030) & 64,64)
+      m.write(0x301c,3)
+      m.expansion.run(1)
+      assertEquals(m.read(0x3030) & 64,0)
+      assertEquals(m.read(0x301c),2)
+      Seq(0xef,0).zipWithIndex.foreach((op,i) => m.write(0x3104+i,op))
+      m.write(0x310f,0)
+      m.write(0x301e,4)
+      assertEquals(m.read(0x301e),0)
+      assertEquals(m.read(0x3030) & 32,0)
+      m.write(0x341f,0)
+      m.expansion.run(32)
+      assert(m.expansion.irq)
+      assertEquals(m.read(0x3000),0xfb)
+  }
+
+  private def setGsuWord(m: Machine,addr: Int,value: Int): Unit =
+    m.write(addr,value & 255)
+    m.write(addr+1,value >> 8)
+
+  test("Super FX receives mixed 8-bit and 16-bit 65C816 stores before executing cached code") {
+    val b = rom()
+    b(0x7fd6) = 0x13
+    val code = Seq(
+      0x18,0xfb,0xc2,0x20,                        // native mode, 16-bit A
+      0xa9,0x34,0x12,0x8d,0,0x30,                // R0 = $1234
+      0xe2,0x20,0xa9,0x78,0x8d,0,0x30,           // stage $78
+      0xad,0,0x30,0x85,0x20,                     // read committed R0 low
+      0xa9,0x56,0x8d,3,0x34,                     // commit R1 through the mirror
+      0xc2,0x20,0xa9,0,0,0x8d,0x1e,0x30,0xdb)   // R15 = 0, GO
+    code.zipWithIndex.foreach((v,i) => b(i) = v.toByte)
+    val m = new Machine(Cartridge.parse(b))
+    Seq(0xd0,0xd1,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
+    m.frame(false)
+    assert(m.cpu.stopped && m.expansion.irq)
+    assertEquals(m.read(0x20),0x34)
+    assertEquals(m.read(0x3000) | (m.read(0x3001)<<8),0x1235)
+    assertEquals(m.read(0x3002) | (m.read(0x3003)<<8),0x5679)
+  }
+
   test("Super FX unused ports cannot change registers, start execution or acknowledge STOP") {
     for base <- Seq(0x003000,0xbf3400) do
       val m = board(0x20,0x13)
       m.write(base,0x5a)
+      m.write(base+1,0)
       m.write(base+0x34,3)
       for addr <- (0x3020 to 0x302f) ++ (0x3040 to 0x30ff) ++ (0x3300 to 0x33ff) ++
           (0x3420 to 0x342f) ++ (0x3440 to 0x34ff) do
@@ -1695,6 +1762,7 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(m.read(0x3034),3)
       assertEquals(m.read(0x3030),0)
       m.write(0x310f,0)
+      m.write(base+30,0)
       m.write(base+31,0)
       m.expansion.run(10)
       assert(m.expansion.irq)
@@ -1707,11 +1775,11 @@ class HardwareSuite extends munit.FunSuite:
 
   test("Super FX GO protects register and cache contents while keeping status and SCMR available") {
     val m = board(0x20,0x13)
-    m.write(0x3000,5)
+    setGsuWord(m,0x3000,5)
     m.write(0x3034,2)
     m.write(0x3100,0xd0) // INC R0, STOP
     m.write(0x310f,0)
-    m.write(0x301f,0)
+    setGsuWord(m,0x301e,0)
     for port <- Seq(0x3000,0x3400,0x3034,0x3100,0x301e) do
       assertEquals(m.read(port),0)
       m.write(port,0x7f)
@@ -1768,8 +1836,7 @@ class HardwareSuite extends munit.FunSuite:
     val m = new Machine(Cartridge.parse(image))
     m.write(0x310e,0xf0)
     m.write(0x310f,0x34)
-    m.write(0x301e,14)
-    m.write(0x301f,0)
+    setGsuWord(m,0x301e,14)
     m.expansion.run(1024)
     assertEquals(gsuReg(m,15) & 255,15)
     assertEquals(gsuReg(m,0) & 255,0)
@@ -1790,7 +1857,7 @@ class HardwareSuite extends munit.FunSuite:
       val m = new Machine(Cartridge.parse(image))
       Seq(0xae,8,0xef,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
       m.write(0x3039,speed)
-      m.write(0x301f,0)
+      setGsuWord(m,0x301e,0)
       val hit = 2-speed
       m.expansion.run(3*hit)
       assertEquals(m.read(0x3030) & 64,64)
@@ -1817,7 +1884,7 @@ class HardwareSuite extends munit.FunSuite:
       Seq(0xae,8,0xd1,0xef,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
       m.write(0x3039,speed)
       m.write(0x303a,16)
-      m.write(0x301f,0)
+      setGsuWord(m,0x301e,0)
       m.expansion.run(3*(2-speed)+5-speed)
       assertEquals(gsuReg(m,1) & 255,1)
       assertEquals(m.read(0x3030) & 64,64)
@@ -1833,7 +1900,7 @@ class HardwareSuite extends munit.FunSuite:
     image(0x8008) = 0x66
     val m = new Machine(Cartridge.parse(image))
     Seq(0x3f,0xdf,0xef,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
-    m.write(0x3000,1)
+    setGsuWord(m,0x3000,1)
     m.write(0x303a,16)
     m.write(0x301c,8)
     m.expansion.run(5)
@@ -1842,7 +1909,7 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(0x3030) & 64,64)
     m.expansion.run(1)
     assertEquals(m.read(0x3030) & 64,0)
-    m.write(0x301f,0)
+    setGsuWord(m,0x301e,0)
     m.expansion.run(100)
     assertEquals(m.read(0x3036),1)
     assertEquals(m.read(0x3000),0x55)
@@ -1854,10 +1921,10 @@ class HardwareSuite extends munit.FunSuite:
       Seq(0x31,0x12,0x41,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
       m.write(0x3000,0x34)
       m.write(0x3001,0x12)
-      m.write(0x3002,1)
+      setGsuWord(m,0x3002,1)
       m.write(0x3039,speed)
       m.write(0x303a,8)
-      m.write(0x301f,0)
+      setGsuWord(m,0x301e,0)
       def run(n: Int): Unit =
         if split then for _ <- 0 until n do m.expansion.run(1)
         else m.expansion.run(n)
@@ -1877,9 +1944,9 @@ class HardwareSuite extends munit.FunSuite:
   test("Super FX buffered STB finishes after STOP and overlaps an independent INC") {
     val m = board(0x20,0x13)
     Seq(0x3d,0x31,0xd2,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
-    m.write(0x3000,0x56)
+    setGsuWord(m,0x3000,0x56)
     m.write(0x303a,8)
-    m.write(0x301f,0)
+    setGsuWord(m,0x301e,0)
     m.expansion.run(11)
     assert(m.expansion.irq)
     assertEquals(m.read(0x3004),1)
@@ -1891,12 +1958,12 @@ class HardwareSuite extends munit.FunSuite:
   test("Super FX consecutive STB writes survive RAM ownership changes without overwriting the port") {
     val m = board(0x20,0x13)
     Seq(0x3d,0x31,0x3d,0x32,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
-    m.write(0x3000,0x5a)
-    m.write(0x3004,2)
+    setGsuWord(m,0x3000,0x5a)
+    setGsuWord(m,0x3004,2)
     m.write(0x303c,1)
     assertEquals(m.read(0x303c),0)
     m.write(0x303a,8)
-    m.write(0x301f,0)
+    setGsuWord(m,0x301e,0)
     m.expansion.run(8)
     m.write(0x303a,0)
     m.expansion.run(80)
@@ -1916,10 +1983,10 @@ class HardwareSuite extends munit.FunSuite:
       Seq(0x4e,0x4c,0xa1,0,0x13,0x3d,0x4c,0).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
       m.write(0x700000,0x55)
       m.write(0x700001,0xff)
-      m.write(0x3000,0xad)
+      setGsuWord(m,0x3000,0xad)
       m.write(0x3039,speed)
       m.write(0x303a,8+md)
-      m.write(0x301f,0)
+      setGsuWord(m,0x301e,0)
       def run(n: Int): Unit =
         if split then for _ <- 0 until n do m.expansion.run(1)
         else m.expansion.run(n)
@@ -1939,8 +2006,8 @@ class HardwareSuite extends munit.FunSuite:
   test("Super FX full PLOT row waits for eviction and writes without a masked read") {
     val m = board(0x20,0x13)
     (Seq(0x4e) ++ Seq.fill(9)(0x4c)).padTo(16,0).zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
-    m.write(0x3000,3)
-    m.write(0x301f,0)
+    setGsuWord(m,0x3000,3)
+    setGsuWord(m,0x301e,0)
     m.expansion.run(100)
     assertEquals(m.cart.ram(0x0000) & 255,0)
     assert(!m.expansion.irq)
@@ -1958,11 +2025,11 @@ class HardwareSuite extends munit.FunSuite:
     val m = board(0x20,0x13)
     Seq(0x4e,0xb4,0x3d,0x4e,0xb5,0x4e,0x4c,0xa1,8,0x4c,0xa1,8,0x3d,0x4c,0,0)
       .zipWithIndex.foreach((v,i) => m.write(0x3100+i,v))
-    m.write(0x3000,0xab)
-    m.write(0x3008,4)
-    m.write(0x300a,0x56)
+    setGsuWord(m,0x3000,0xab)
+    setGsuWord(m,0x3008,4)
+    setGsuWord(m,0x300a,0x56)
     m.write(0x303a,11)
-    m.write(0x301f,0)
+    setGsuWord(m,0x301e,0)
     m.expansion.run(30+8*12)
     assertEquals(m.cart.ram(0x0000) & 255,128)
     assertEquals(m.cart.ram(0x0400) & 255,0)
@@ -1977,7 +2044,7 @@ class HardwareSuite extends munit.FunSuite:
     m.write(0x700001,0x12)
     m.write(0x3100,0x41)
     m.write(0x310f,0)
-    m.write(0x301f,0)
+    setGsuWord(m,0x301e,0)
     m.expansion.run(100)
     assertEquals(gsuReg(m,15) & 255,1)
     assertEquals(gsuReg(m,0) & 255,0)

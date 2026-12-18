@@ -43,6 +43,7 @@ private[scsnes] object GsuBoard:
 final class SuperFx private[scsnes](cart: Cartridge,board: GsuBoard) extends Expansion:
   def this(cart: Cartridge) = this(cart,GsuBoard.identify(cart.id))
   private val r = new Array[Int](16)
+  private var hostLow = 0
   private[scsnes] def register(n: Int): Int = r(n)
   private val cache = new Array[Int](512)
   private val valid = new Array[Boolean](32)
@@ -139,11 +140,14 @@ final class SuperFx private[scsnes](cart: Cartridge,board: GsuBoard) extends Exp
         cache(i) = v
         if (i & 15) == 15 then valid(i >> 4) = true
       else if port < 32 then
-        val n = (a & 31)/2
-        val shift = (a & 1)*8
-        r(n) = (r(n) & ~(255 << shift)) | (v << shift)
-        if n == 14 then requestRom()
-        if (a & 31) == 31 then sfr |= 32
+        // The S-CPU stages one byte shared by all 16 registers.
+        // Only the committing write can initiate a ROM read or set GO.
+        if (port & 1) == 0 then hostLow = v
+        else
+          val n = port >> 1
+          r(n) = (v << 8) | hostLow
+          if n == 14 then requestRom()
+          if n == 15 then sfr |= 32
       else (port-0x30) match
         case 0 =>
           if has(32) && (v & 32) == 0 then

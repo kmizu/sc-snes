@@ -607,8 +607,6 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
         elapsed += 40
         if clockPorts then expansion.run(40)
         refreshAt = Int.MaxValue
-      if line == ppu.height+1 then
-        ppu.vblank()
       val light = if line <= ppu.height then ports(1).beam(line) else -1
       def detect(): Unit =
         slice(light*4)

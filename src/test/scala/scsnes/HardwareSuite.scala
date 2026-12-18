@@ -367,7 +367,7 @@ class HardwareSuite extends munit.FunSuite:
     p.write(51,0)
     p.palette(0) = 31 << 10
     p.draw(2)
-    p.vblank()
+    p.endLine(p.height+1)
     assertEquals(p.width,512)
     for x <- 0 until 512 do
       assertEquals(p.pixels(x),0xffff0000)
@@ -375,7 +375,7 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(p.pixels(1024+x),0xff0000ff)
     p.beginFrame()
     p.draw(0)
-    p.vblank()
+    p.endLine(p.height+1)
     p.write(5,5)
     assertEquals(p.width,256)
   }

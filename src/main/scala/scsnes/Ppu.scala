@@ -59,7 +59,9 @@ final class Ppu(pal: Boolean):
     val size = (r(6) >> 4)+1
     if line < mosaicStart then mosaicStart-size else line-(line-mosaicStart)%size
 
+  private var oamCheckLine = -1
   def beginFrame(): Unit =
+    oamCheckLine = -1
     mosaicStart = 0
     wideFrame = false
     // A later overscan field can reveal rows left over from an older
@@ -75,7 +77,12 @@ final class Ppu(pal: Boolean):
     scanY = -1
     objects.beginFrame()
     field ^= 1
-  def vblank(): Unit = if (r(0) & 128) == 0 then oa = original
+  // Anomie's SNES Timing Doc, OAM RESET. Process the edge before
+  // accesses at H=10, including accesses that cross a CPU slice boundary.
+  private def checkOamReload(y: Int,x: Int): Unit =
+    if (y == 225 || y == 240) && x >= 10 && y > oamCheckLine then
+      oamCheckLine = y
+      if y == height+1 && (r(0) & 128) == 0 then oa = original
   def latch(x: Int,y: Int): Unit =
     h = x; v = y; latched = true
   private def vindex: Int =
@@ -520,14 +527,18 @@ final class Ppu(pal: Boolean):
   private def advanceObjects(y: Int,end: Int): Unit =
     if y < height then objects.advance(y,end,oa,field)
 
-  private[scsnes] def endLine(y: Int): Unit = advanceObjects(y,340)
+  private[scsnes] def endLine(y: Int): Unit =
+    checkOamReload(y,340)
+    advanceObjects(y,340)
 
   private[scsnes] def readAt(reg: Int,x: Int,y: Int,open: Int,latchEnabled: Boolean,render: Boolean): Int =
+    checkOamReload(y,x)
     if reg == 56 || reg == 62 then advanceObjects(y,x+1)
     if reg == 59 && x >= 22 && x < 274 then advanceDisplay(y,x-21,render,true)
     read(reg,x,y,open,latchEnabled)
 
   private[scsnes] def writeAt(reg: Int,data: Int,x: Int,y: Int,render: Boolean,previous: Int): Unit =
+    checkOamReload(y,x)
     if reg == 0 && ((previous ^ data) & 128) != 0 then
       advanceObjects(y,x)
       val old = r(0)

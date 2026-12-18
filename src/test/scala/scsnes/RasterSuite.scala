@@ -229,6 +229,48 @@ class RasterSuite extends munit.FunSuite:
       p.finish(2,true)
       assertEquals(p.pixels(100+512),blue)
 
+  test("OAM reloads once at dot 10 of the first vblank line, including on skipped fields"):
+    for overscan <- Seq(false,true); video <- Seq(false,true); high <- Seq(0,1) do
+      val p = display()
+      p.write(51,if overscan then 4 else 0)
+      val y = p.height+1
+      val base = high*512+6
+      for i <- 0 to 5 do p.oam(base+i) = 20+i
+      p.write(2,3)
+      p.write(3,high)
+      def read(x: Int) = p.readAt(56,x,y,0,true,video)
+      assertEquals(read(1),20)
+      assertEquals(read(9),21)
+      assertEquals(read(10),20)
+      assertEquals(read(12),21)
+      p.endLine(y)
+      assertEquals(p.readAt(56,10,y+1,0,true,video),22)
+
+  test("OAM reload samples forced blank at dot 10 even without a port access at that dot"):
+    for blank <- Seq(false,true); change <- Seq(9,11) do
+      val p = display()
+      p.write(2,4)
+      p.oam(8) = 42
+      p.oam(9) = 43
+      assertEquals(p.readAt(56,1,225,0,true,false),42)
+      if blank then p.writeAt(0,128,change,225,false,15)
+      p.endLine(225)
+      assertEquals(p.readAt(56,0,226,0,true,false),if blank && change < 10 then 43 else 42)
+
+  test("OAM reload restarts a low-table write pair and follows SETINI at the boundary"):
+    for change <- Seq(9,11); video <- Seq(false,true) do
+      val p = display()
+      p.write(2,4)
+      p.writeAt(4,0x11,7,225,video,0)
+      p.writeAt(4,0x22,10,225,video,0)
+      assertEquals(p.oam(8),0)
+      p.writeAt(4,0x33,13,225,video,0)
+      assertEquals(p.oam.slice(8,10).toList,List(0x22,0x33))
+      p.beginFrame()
+      p.write(51,4)
+      p.writeAt(51,0,change,225,video,4)
+      assertEquals(p.readAt(56,15,225,0,true,video),if change < 10 then 0x22 else 0)
+
   test("OAM low and high ports alias the evaluated object and retain the CPU pointer"):
     val p = sprite()
     p.write(2,30)

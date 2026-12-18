@@ -2691,6 +2691,73 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(m.wram.take(2).map(_ & 255).toList,List(0,0x69),s"$pal $port")
   }
 
+  test("Every SPC700 opcode resumes across one-clock slices with the same registers and memory") {
+    for op <- 0 to 255; speed <- Seq(0,0x60,0x90) do
+      def setup() =
+        val s = new Spc()
+        s.pc = 0x200
+        s.a = 0x43; s.x = 3; s.y = 7; s.s = 0xfd; s.p = 0x41
+        Array(0x8f,speed | 10,0xf0,op,0x42,0x03).copyToArray(s.ram,0x200)
+        s.ram(0x42) = 0x51
+        s.ram(0x342) = 0x33
+        s.step()
+        s
+      def regs(s: Spc) = (s.pc,s.a,s.x,s.y,s.s,s.p,s.dsp.samples)
+      val whole = setup()
+      val split = setup()
+      val clocks = whole.step()
+      for _ <- 0 until clocks do split.run(1)
+      val label = f"op=$op%02x speed=$speed%02x clocks=$clocks"
+      assertEquals(regs(split),regs(whole),label)
+      assertEquals(java.util.Arrays.mismatch(split.ram,whole.ram),-1,label)
+  }
+
+  test("SPC700 MOVW samples incoming bytes independently without rereading the first port") {
+    for port <- 0 to 2; split <- Seq(false,true) do
+      val s = new Spc()
+      s.pc = 0x200
+      Array(0xba,0xf4+port,0xda,0xf4+port,0xff).copyToArray(s.ram,0x200)
+      def tick(n: Int): Unit =
+        if split then for _ <- 1 to n do s.run(1)
+        else s.run(n)
+      tick(2)
+      s.input(port) = 0x33
+      tick(1)
+      s.input(port) = 0x77
+      tick(1)
+      s.input(port+1) = 0x55
+      tick(1)
+      s.input(port+1) = 0x99
+      tick(5)
+      assertEquals(s.output.slice(port,port+2).toList,List(0x33,0x55))
+  }
+
+  test("A stretched CPUIO read retains the value sampled at the middle of its wait") {
+    for (ticks,speed) <- Seq(1,2,5,10).zipWithIndex; port <- 0 to 3 do
+      val s = new Spc()
+      s.pc = 0x200
+      Array(0x8f,10 | (speed << 6),0xf0,0xe4,0xf4+port).copyToArray(s.ram,0x200)
+      s.run(7)
+      for clock <- 1 to ticks do
+        s.input(port) = clock
+        s.run(1)
+      assertEquals(s.a,(ticks+1)/2)
+  }
+
+  test("SPC700 input timing can change a branch while the instruction is in flight") {
+    for v <- Seq(0,42) do
+      val s = new Spc()
+      s.pc = 0x200
+      // CBNE $F4,+3 / MOV $F5,#$11 / MOV $F6,#$22 / STOP
+      Array(0x2e,0xf4,3,0x8f,0x11,0xf5,0x8f,0x22,0xf6,0xff).copyToArray(s.ram,0x200)
+      s.input(0) = v ^ 42
+      s.run(2)
+      s.input(0) = v
+      s.run(30)
+      assertEquals(s.output(1),if v == 0 then 0x11 else 0)
+      assertEquals(s.output(2),0x22)
+  }
+
   test("SPC700 MOVW publishes each port byte at its own write cycle across host slices") {
     val ticks = Array(1,2,5,10)
     for internal <- 0 to 3; external <- 0 to 3; port <- 0 to 2 do

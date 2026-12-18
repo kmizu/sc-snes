@@ -1,5 +1,17 @@
 # sc-snes
 
+**AIコーディングエージェントの実力を試すために作った実験プロジェクトです。** ハードウェアの仕様を読み、Scala 3 でエミュレーションを一から実装し、テストで不具合を追ってどこまで互換性を高められるかを検証しています。市販ゲームのデータや BIOS は配布していません。自作ソフトや、利用する権利のあるデータで試してください。
+
+[Windows x64 版をダウンロード](https://github.com/kmizu/sc-snes/releases/latest) · [互換性と検証範囲](COMPATIBILITY.md)
+
+## 灯台のデモで試す
+
+[![夕暮れの灯台](demo/sunset.png)](demo/sunset.sfc) [![月夜の灯台](demo/night.png)](demo/night.sfc)
+
+[夕暮れ](https://raw.githubusercontent.com/kmizu/sc-snes/main/demo/sunset.sfc) または [月夜](https://raw.githubusercontent.com/kmizu/sc-snes/main/demo/night.sfc) の ROM を保存し、起動した sc-snes にドロップしてください。上の画像は、今回のために作った静止画デモを sc-snes で実行し、10 フレーム目の映像出力をそのまま保存したものです。操作や音声はありません。[生成コードと利用条件](demo/)
+
+## 概要
+
 Scala 3 で CPU・映像・音源を実装した、Windows x64 向けのスーパーファミコンエミュレータ。画面は JavaFX、音声出力は Java Sound、USB コントローラ入力は SDL2 と JNA を使う。標準カートリッジでは外部のエミュレーション用 DLL、BIOS、Java のインストールは不要。一部の特殊チップには別途ファームウェアが必要。ゲーム ROM と特殊チップのファームウェアは同梱していない。
 
 ## 起動

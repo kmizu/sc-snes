@@ -80,6 +80,38 @@ class RasterSuite extends munit.FunSuite:
     assertEquals(p.pixels(476*512),black)
     assertEquals(p.pixels(477*512),red)
 
+  test("Interlaced modes 5 and 6 double the one-based scanline before adding field and scroll"):
+    for mode <- Seq(5,6); mosaic <- Seq(false,true); scroll <- Seq(0,3); overscan <- Seq(false,true) do
+      val p = display()
+      p.write(5,mode)
+      p.write(51,if overscan then 5 else 1)
+      p.write(44,1)
+      p.write(45,1)
+      p.write(7,4)
+      p.write(14,scroll)
+      p.write(14,0)
+      if mosaic then p.write(6,0x21)
+      // Encode the source row modulo eight in the tile's three low planes.
+      for i <- 0 until 8 do
+        p.vram(i) = (if (i & 1) != 0 then 255 else 0) | (if (i & 2) != 0 then 0xff00 else 0)
+        p.vram(i+8) = if (i & 4) != 0 then 255 else 0
+        // A 16-pixel map entry fetches the adjacent tile for its right half.
+        p.vram(i+16) = p.vram(i)
+        p.vram(i+24) = p.vram(i+8)
+        p.palette(i) = (if (i & 1) != 0 then 31 else 0) |
+          (if (i & 2) != 0 then 992 else 0) | (if (i & 4) != 0 then 31744 else 0)
+      val lines = if overscan then 239 else 224
+      for field <- 0 to 1 do
+        if field == 1 then p.beginFrame()
+        for y <- 1 to lines do p.finish(y,true)
+      for y <- 1 to lines; field <- 0 to 1 do
+        val source = (if mosaic then 2*(1+((y-1)/3)*3) else 2*y+field) + scroll
+        val expected = black | (if (source & 1) != 0 then 0xff0000 else 0) |
+          (if (source & 2) != 0 then 0xff00 else 0) | (if (source & 4) != 0 then 255 else 0)
+        val start = ((y-1)*2+field)*512
+        for x <- Seq(1,2,511) do
+          assertEquals(p.pixels(start+x),expected,s"mode=$mode mosaic=$mosaic scroll=$scroll y=$y field=$field x=$x")
+
   test("Mixed interlace preserves both fields and the prefix across BGMODE changes"):
     for mode <- Seq(5,6) do
       val p = display()

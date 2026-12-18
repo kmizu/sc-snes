@@ -246,7 +246,9 @@ final class Ppu(pal: Boolean):
     val grouped = (r(6) & (1 << bg)) != 0
     val size = (r(6) >> 4)+1
     val row = if grouped then mosaicRow(line) else line
-    val y = row * (if interlacedBackground then 2 else 1) + (if interlacedBackground && !grouped then field else 0) + 1
+    // Visible scanlines start at V=1. Double V before adding the field
+    // bit, which is suppressed when mosaic shares a row across fields.
+    val y = if interlacedBackground then (row+1)*2 + (if grouped then 0 else field) else row+1
     val stride = if lineWidth == 512 && !high then 2 else 1
     val off = mode == 2 || mode == 4 || mode == 6
     val scale = if high then 2 else 1

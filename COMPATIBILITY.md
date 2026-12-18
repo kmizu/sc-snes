@@ -37,7 +37,7 @@ DSP-3 / 4、ST010 / 011、ST018 は対応するファームウェアが必要。
 
 ExLoROM は [Snes9x の Jumbo LoROM 配置](https://github.com/snes9xgit/snes9x/blob/master/memmap.cpp#L2668-L2677) を参考に、$407FC0 のヘッダを持つ通常基板を対象とする。6 MiB と 8 MiB で、$00 から $80 への長距離ジャンプ、$40 のデータ読み出し、$70 と $F0 の SRAM 共有、$7E の WRAM を検査する。特殊チップ搭載基板や異なるバンク配置は未検証。
 
-[並び順の変換](src/main/scala/scsnes/RomLayout.scala) は [Snes9x のメモリ配置](https://github.com/snes9xgit/snes9x/blob/master/memmap.cpp#L782-L879) を参考に、読み出し元のアドレスを Scala で計算する。Type 1 は 64 KiB の倍数、Type 2 は 1 MiB の倍数、GD24 は 3 MiB のイメージに対応。Type 2 は先頭バンクが動かず、ヘッダやチェックサムで区別できないため手動で指定する。3 MiB の GD24 と Type 1 では [末尾 1 MiB を重複させたチェックサム](https://snes.nesdev.org/wiki/ROM_header#Checksum) を使う。チェックサムが同じ場合や改変された場合は誤判定しうる。
+[並び順の変換](src/main/scala/scsnes/RomLayout.scala) は [Snes9x のメモリ配置](https://github.com/snes9xgit/snes9x/blob/master/memmap.cpp#L782-L879) を参考に、読み出し元のアドレスを Scala で計算する。Type 1 は 64 KiB の倍数、Type 2 は 1 MiB の倍数、GD24 は 3 MiB のイメージに対応。Type 2 は先頭バンクが動かず、ヘッダやチェックサムで区別できないため手動で指定する。複数の候補が残る場合は、32 KiB 単位で集計し、実容量から次の 2 の累乗までのミラー領域を含む[チェックサム](https://snes.nesdev.org/wiki/ROM_header#Checksum)で照合する。通常配置と Type 1 の両方にヘッダがある 384 KiB～6 MiB の合成 ROM 5 種で復元・起動・セーブ識別子を検査する。チェックサムが同じ場合や改変された場合は誤判定しうる。
 
 [合成 ROM の検査](src/test/scala/scsnes/RomFilesSuite.scala) で復元後の全バイト、マッピング、バンクをまたぐ読み出し、SRAM の共有を確認する。単体 EXE は Type 2 のファイルを起動し、別のバンクから読み出した値が通常版のセーブ先にあることを確認する。実際のコピー機で作ったファイルは未検証。
 

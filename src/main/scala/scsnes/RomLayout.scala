@@ -33,18 +33,28 @@ enum RomLayout:
       System.arraycopy(data,source(page,data.length),ordered,page,32768)
     ordered
 
-  // For a 24 Mbit image the final MiB occurs twice on a 32 Mbit bus.
-  // The unweighted sum alone is invariant under all page permutations.
-  private[scsnes] def checksum24(data: Array[Byte],total: Int): Int =
-    var sum = total
-    for page <- 0x200000 until 0x300000 by 32768 do
-      val start = source(page,data.length)
-      var i = start
-      while i < start+32768 do
+object RomLayout:
+  // Copier layouts permute complete 32 KiB pages. Sum the physical pages
+  // once, then walk each candidate's mirrored bus without decoding copies.
+  private[scsnes] def checksums(data: Array[Byte]): RomLayout => Int =
+    val pages = data.length / 32768
+    val sums = Array.tabulate(pages) { page =>
+      var sum = 0
+      var i = page*32768
+      val end = i+32768
+      while i < end do
         sum += data(i) & 255
         i += 1
-    sum & 65535
+      sum
+    }
+    val total = sums.sum
+    val capacity = Integer.highestOneBit(pages-1)*2
+    order =>
+      var sum = total
+      for page <- pages until capacity do
+        val logical = Cartridge.mirror(page,pages)
+        sum += sums(order.source(logical*32768,data.length)/32768)
+      sum & 65535
 
-object RomLayout:
   final class InvalidSize(val layout: RomLayout) extends IllegalArgumentException(layout.toString)
   def named(value: String): Option[RomLayout] = values.find(_.toString.equalsIgnoreCase(value))

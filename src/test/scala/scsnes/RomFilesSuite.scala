@@ -29,9 +29,11 @@ class RomFilesSuite extends munit.FunSuite:
     data
 
   private def copier(data: Array[Byte]): Array[Byte] =
-    val pages = data.grouped(32768).toVector
-    val (even,odd) = pages.indices.partition(_%2 == 0)
-    (odd ++ even).iterator.flatMap(i => pages(i)).toArray
+    val result = new Array[Byte](data.length)
+    for i <- 0 until data.length/65536 do
+      System.arraycopy(data,i*65536+32768,result,i*32768,32768)
+      System.arraycopy(data,i*65536,result,data.length/2+i*32768,32768)
+    result
 
   private def temp(test: Path => Unit): Unit =
     val root = Files.createTempDirectory("sc-snes-parts")
@@ -130,6 +132,42 @@ class RomFilesSuite extends munit.FunSuite:
         m.write(0x7e8020,67)
         assertEquals(m.read(0x7e8020),67)
         assertEquals(cart.ramIndex(0x20,0x6000),-1)
+
+  test("Mirrored checksums disambiguate Type 1 with a valid raw header outside 24 Mbit"):
+    for size <- Seq(0x60000,0xa0000,0x180000,0x500000,0x600000) do
+      val raw = fixture(Mapping.LoROM,size)
+      // Both layouts see the same reset vector, mode and checksum pair.
+      System.arraycopy(raw,0,raw,32768,32768)
+      val h = Mapping.LoROM.header
+      raw(size-1) = 17
+      val first = Integer.highestOneBit(size)
+      val copies = first/(size-first)
+      var checksum = 0
+      var i = 0
+      while i < size do
+        checksum += (raw(i) & 255)*(if i < first then 1 else copies)
+        i += 1
+      for base <- Seq(h,h+32768) do
+        raw(base+28) = (~checksum).toByte
+        raw(base+29) = (~checksum >> 8).toByte
+        raw(base+30) = checksum.toByte
+        raw(base+31) = (checksum >> 8).toByte
+      val cart = Cartridge.parse(copier(raw))
+      assert(java.util.Arrays.equals(cart.rom,raw),s"size=$size")
+      assertEquals(cart.id,Cartridge.parse(raw).id)
+      val m = new Machine(cart)
+      m.frame(false)
+      assertEquals(m.wram(1).toInt,0x42)
+
+  test("Nested mirroring repeats the final chip for both raw and Type 1 checksums"):
+    // 7 banks of 64 KiB fill 8 by repeating bank 6. 11 fill 16 by
+    // repeating bank 10, then repeating the entire padded four-bank tail.
+    for (count,extra) <- Seq(7 -> Seq(6),11 -> Seq(10,8,9,10,10)) do
+      val raw = new Array[Byte](count*65536)
+      for bank <- 0 until count do raw(65536*bank) = (bank+1).toByte
+      val expected = count*(count+1)/2 + extra.map(_+1).sum
+      assertEquals(RomLayout.checksums(raw)(RomLayout.Plain),expected)
+      assertEquals(RomLayout.checksums(copier(raw))(RomLayout.Type1),expected)
 
   test("A valid raw header wins ties even with a convincing header in the second half"):
     val raw = fixture(Mapping.LoROM,0x40000)

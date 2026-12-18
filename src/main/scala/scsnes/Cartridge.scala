@@ -285,13 +285,13 @@ object Cartridge:
       if value > 0 && (layout != Auto || order == Plain || value >= 10)
     yield (order,m,value)
     require(candidates.nonEmpty,"ROM header / RESET")
-    lazy val total = data.foldLeft(0)((sum,b) => sum+(b & 255))
+    lazy val checksum = RomLayout.checksums(data)
     def rank(candidate: (RomLayout,Mapping,Int)): (Int,Int) =
       val (order,m,value) = candidate
-      if data.length != 0x300000 || orders.size == 1 then return (0,value)
+      if orders.size == 1 || candidates.size == 1 then return (0,value)
       val h = order.source(m.header,data.length)
       def word(i: Int) = (data(h+i) & 255) | ((data(h+i+1) & 255) << 8)
-      val correct = word(28)+word(30) == 65535 && word(30) == order.checksum24(data,total)
+      val correct = word(28)+word(30) == 65535 && word(30) == checksum(order)
       (if correct then 1 else 0,value)
     val (order,selected,_) = candidates.maxBy(rank)
     val rom = order.decode(data)

@@ -35,9 +35,13 @@ object RomChecks:
           else 0
         m.frame()
         if n == 359 then title = checksum(m)
+        // The shorter IPL polling loop reaches the previous gameplay
+        // baseline one frame earlier. Check both consecutive frames.
+        if name == "gothicvania.sfc" && n == 558 then
+          require(checksum(m) == 0x6bd02b0dL,"gothicvania frame 559")
         if !sound then sound = m.apu.dsp.pcm.take(m.apu.dsp.samples*4).exists(_ != 0)
       val playing = checksum(m)
       println(f"$name title=$title%08x play=$playing%08x sound=$sound")
       // Baselines captured from inspected title and in-game frames, not hardware hashes.
-      val expected = if name == "srs.zip" then (0xd2a9f1feL,0x664605f8L) else (0xd91482abL,0x6bd02b0dL)
+      val expected = if name == "srs.zip" then (0xd2a9f1feL,0x664605f8L) else (0xd91482abL,0xc562b98dL)
       require((title,playing) == expected && sound && !m.cpu.stopped)

@@ -80,6 +80,39 @@ class RasterSuite extends munit.FunSuite:
     assertEquals(p.pixels(476*512),black)
     assertEquals(p.pixels(477*512),red)
 
+  test("BG1 through BG4 share fine horizontal scroll across intervening vertical writes"):
+    for target <- 0 until 4; source <- 0 until 4 if source != target; fine <- 0 until 8 do
+      val p = display()
+      p.write(44,1 << target)
+      p.write(7+target,4)
+      p.palette(32*target+1) = 31 << 10
+      p.vram(0x401) = 1
+      p.vram(9) = 128 >> fine
+      // The last vertical write supplies bits 3..7 but must leave bits 0..2 alone.
+      p.write(13+2*source,0x20 | fine)
+      p.write(14+2*source,8 | (fine ^ 7))
+      p.write(13+2*target,0)
+      p.finish(1,true)
+      assertEquals(p.pixels(0),blue,s"BG$source -> BG$target fine=$fine")
+      assertEquals(p.pixels(1),red)
+
+  test("Modes 5 and 6 scale the shared fine scroll once and keep the selected row across raster writes"):
+    for mode <- Seq(5,6); fine <- 1 to 7 do
+      val p = display()
+      p.write(5,mode)
+      p.write(44,1)
+      p.write(45,1)
+      p.write(7,4)
+      p.palette(1) = 31 << 10
+      val shift = 2*fine
+      p.vram(1+16*(shift/8)) = 128 >> (shift%8)
+      p.writeAt(19,fine,24,1,true,0)
+      p.writeAt(13,0,29,1,true,0)
+      p.finish(1,true)
+      assertEquals(p.pixels(shift),blue)
+      assertEquals(p.pixels(16),blue)
+      assertEquals(p.pixels(16+shift),red)
+
   test("Interlaced modes 5 and 6 double the one-based scanline before adding field and scroll"):
     for mode <- Seq(5,6); mosaic <- Seq(false,true); scroll <- Seq(0,3); overscan <- Seq(false,true) do
       val p = display()

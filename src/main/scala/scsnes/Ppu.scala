@@ -21,6 +21,9 @@ final class Ppu(pal: Boolean):
   private var cursor = 0
   private var hHigh, vHigh, latched = false
   private val sx, sy = new Array[Int](4)
+  // All BG layers share two latches. Vertical writes update only the
+  // coarse byte latch, leaving the last horizontal fine bits intact.
+  private var fineScrollLatch = 0
   private val matrix = new Array[Int](8)
   private def mode = r(5) & 7
   def height: Int = if (r(51) & 4) != 0 then 239 else 224
@@ -164,7 +167,9 @@ final class Ppu(pal: Boolean):
         oa = (oa+1) & 1023
       case n if n >= 13 && n <= 20 =>
         val bg = (n-13)/2
-        if (n & 1) == 1 then sx(bg) = (data << 8) | (scrollLatch & 248) | ((sx(bg) >> 8) & 7)
+        if (n & 1) == 1 then
+          sx(bg) = (data << 8) | (scrollLatch & 248) | fineScrollLatch
+          fineScrollLatch = data & 7
         else sy(bg) = (data << 8) | scrollLatch
         scrollLatch = data
         if n < 15 then

@@ -1682,6 +1682,54 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(0xbf6012),0xa5)
   }
 
+  test("Super FX unused ports cannot change registers, start execution or acknowledge STOP") {
+    for base <- Seq(0x003000,0xbf3400) do
+      val m = board(0x20,0x13)
+      m.write(base,0x5a)
+      m.write(base+0x34,3)
+      for addr <- (0x3020 to 0x302f) ++ (0x3040 to 0x30ff) ++ (0x3300 to 0x33ff) ++
+          (0x3420 to 0x342f) ++ (0x3440 to 0x34ff) do
+        m.write(addr,0xff)
+        assertEquals(m.read(addr),0,f"port=$addr%04x")
+      assertEquals(m.read(0x3000),0x5a)
+      assertEquals(m.read(0x3034),3)
+      assertEquals(m.read(0x3030),0)
+      m.write(0x310f,0)
+      m.write(base+31,0)
+      m.expansion.run(10)
+      assert(m.expansion.irq)
+      for addr <- Seq(0x3021,0x3071,0x3331,0x3421,0x34f1) do
+        assertEquals(m.read(addr),0)
+        assert(m.expansion.irq)
+      assertEquals(m.read(base+0x31) & 128,128)
+      assert(!m.expansion.irq)
+  }
+
+  test("Super FX GO protects register and cache contents while keeping status and SCMR available") {
+    val m = board(0x20,0x13)
+    m.write(0x3000,5)
+    m.write(0x3034,2)
+    m.write(0x3100,0xd0) // INC R0, STOP
+    m.write(0x310f,0)
+    m.write(0x301f,0)
+    for port <- Seq(0x3000,0x3400,0x3034,0x3100,0x301e) do
+      assertEquals(m.read(port),0)
+      m.write(port,0x7f)
+    m.write(0x343a,8)
+    assertEquals(m.read(0x3430) & 32,32)
+    assertEquals(m.read(0x343b),4)
+    m.write(0x7e0000,0x62)
+    assertEquals(m.read(0x700000),0x62)
+    m.expansion.run(16)
+    assert(m.expansion.irq)
+    assertEquals(m.read(0x3400),6)
+    assertEquals(m.read(0x3034),2)
+    assertEquals(m.read(0x3100),0xd0)
+  }
+
+  // Timing probes observe the processor directly while its host ports are locked.
+  private def gsuReg(m: Machine,n: Int): Int = m.expansion.asInstanceOf[SuperFx].register(n)
+
   test("Super FX cold cache and uncached ROM prefetch wait for all clocks at either CLSR speed") {
     for speed <- 0 to 1; pc <- Seq(0,0x8000); split <- Seq(false,true) do
       val image = rom()
@@ -1699,14 +1747,14 @@ class HardwareSuite extends munit.FunSuite:
         if split then for _ <- 0 until n do m.expansion.run(1)
         else m.expansion.run(n)
       run(fetch-1)
-      assertEquals(m.read(0x301e),0)
+      assertEquals(gsuReg(m,15) & 255,0)
       assertEquals(m.read(0x008000),0)
       run(1)
-      assertEquals(m.read(0x301e),1)
+      assertEquals(gsuReg(m,15) & 255,1)
       run(hit-1)
-      assertEquals(m.read(0x3000),0)
+      assertEquals(gsuReg(m,0) & 255,0)
       run(1)
-      assertEquals(m.read(0x3000),1)
+      assertEquals(gsuReg(m,0) & 255,1)
       run(hit)
       assert(m.expansion.irq)
       assertEquals(m.read(0x008000),0xd0)
@@ -1723,13 +1771,13 @@ class HardwareSuite extends munit.FunSuite:
     m.write(0x301e,14)
     m.write(0x301f,0)
     m.expansion.run(1024)
-    assertEquals(m.read(0x301e),15)
-    assertEquals(m.read(0x3000),0)
+    assertEquals(gsuReg(m,15) & 255,15)
+    assertEquals(gsuReg(m,0) & 255,0)
     m.write(0x303a,16)
     m.expansion.run(99)
-    assertEquals(m.read(0x3000),0)
+    assertEquals(gsuReg(m,0) & 255,0)
     m.expansion.run(1)
-    assertEquals(m.read(0x3000) | (m.read(0x3001)<<8),0x1234)
+    assertEquals(gsuReg(m,0),0x1234)
     m.expansion.run(2)
     assert(m.expansion.irq)
   }
@@ -1747,15 +1795,15 @@ class HardwareSuite extends munit.FunSuite:
       m.expansion.run(3*hit)
       assertEquals(m.read(0x3030) & 64,64)
       m.expansion.run(100)
-      assertEquals(m.read(0x3000),0)
+      assertEquals(gsuReg(m,0) & 255,0)
       m.write(0x303a,16)
       if split then for _ <- 0 until 5-speed do m.expansion.run(1)
       else m.expansion.run(5-speed)
       assertEquals(m.read(0x3030) & 64,64)
-      assertEquals(m.read(0x3000),0)
+      assertEquals(gsuReg(m,0) & 255,0)
       m.expansion.run(1)
       assertEquals(m.read(0x3030) & 64,0)
-      assertEquals(m.read(0x3000),0x55)
+      assertEquals(gsuReg(m,0) & 255,0x55)
       m.expansion.run(hit)
       assert(m.expansion.irq)
   }
@@ -1771,11 +1819,11 @@ class HardwareSuite extends munit.FunSuite:
       m.write(0x303a,16)
       m.write(0x301f,0)
       m.expansion.run(3*(2-speed)+5-speed)
-      assertEquals(m.read(0x3002),1)
+      assertEquals(gsuReg(m,1) & 255,1)
       assertEquals(m.read(0x3030) & 64,64)
-      assertEquals(m.read(0x3000),0)
+      assertEquals(gsuReg(m,0) & 255,0)
       m.expansion.run(1)
-      assertEquals(m.read(0x3000),0x55)
+      assertEquals(gsuReg(m,0) & 255,0x55)
   }
 
   test("Super FX ROMB preserves a completed host R14 read until the next request") {
@@ -1820,10 +1868,10 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(m.cart.ram(0x0001) & 255,0x34)
       run(delay-1)
       assertEquals(m.cart.ram(0x0000) & 255,0)
-      assertEquals(m.read(0x3004),0)
+      assertEquals(gsuReg(m,2) & 255,0)
       run(1)
       assertEquals(m.cart.ram(0x0000) & 255,0x12)
-      assertEquals(m.read(0x3004) | (m.read(0x3005)<<8),0x1234)
+      assertEquals(gsuReg(m,2),0x1234)
   }
 
   test("Super FX buffered STB finishes after STOP and overlaps an independent INC") {
@@ -1883,9 +1931,9 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(m.cart.ram(0x0000) & 255,0xd5)
       run((3*planes-2)*delay-1)
       assertEquals(m.cart.ram(0x0001) & 255,0x7f)
-      assertEquals(m.read(0x3006),0)
+      assertEquals(gsuReg(m,3) & 255,0)
       run(1)
-      assertEquals(m.read(0x3006),0xad & ((1 << planes)-1))
+      assertEquals(gsuReg(m,3) & 255,0xad & ((1 << planes)-1))
   }
 
   test("Super FX full PLOT row waits for eviction and writes without a masked read") {
@@ -1920,7 +1968,7 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.cart.ram(0x0400) & 255,0)
     m.expansion.run(8*12+8*6)
     assertEquals(m.cart.ram(0x0400) & 255,128)
-    assertEquals(m.read(0x3000),0xa5)
+    assertEquals(gsuReg(m,0) & 255,0xa5)
   }
 
   test("Super FX cached LDW waits for RAM access without requiring ROM") {
@@ -1931,11 +1979,11 @@ class HardwareSuite extends munit.FunSuite:
     m.write(0x310f,0)
     m.write(0x301f,0)
     m.expansion.run(100)
-    assertEquals(m.read(0x301e),1)
-    assertEquals(m.read(0x3000),0)
+    assertEquals(gsuReg(m,15) & 255,1)
+    assertEquals(gsuReg(m,0) & 255,0)
     m.write(0x303a,8)
     m.expansion.run(100)
-    assertEquals(m.read(0x3000) | (m.read(0x3001)<<8),0x1234)
+    assertEquals(gsuReg(m,0),0x1234)
     assert(m.expansion.irq)
   }
 

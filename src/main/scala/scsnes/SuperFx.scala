@@ -43,6 +43,7 @@ private[scsnes] object GsuBoard:
 final class SuperFx private[scsnes](cart: Cartridge,board: GsuBoard) extends Expansion:
   def this(cart: Cartridge) = this(cart,GsuBoard.identify(cart.id))
   private val r = new Array[Int](16)
+  private[scsnes] def register(n: Int): Int = r(n)
   private val cache = new Array[Int](512)
   private val valid = new Array[Boolean](32)
   private val ram = cart.ram
@@ -99,23 +100,25 @@ final class SuperFx private[scsnes](cart: Cartridge,board: GsuBoard) extends Exp
     val b = (addr >> 16) & 127
     val a = addr & 65535
     if b < 64 && a >= 0x3000 && a < 0x3500 then
-      if a >= 0x3100 && a < 0x3300 then cache((a-0x3100+cbr) & 511)
-      else
-        val offset = a & 63
-        if offset < 32 then (r(offset/2) >> (8*(offset & 1))) & 255
-        else (a & 15) match
-          case 0 => sfr & 255
-          case 1 =>
-            val hi = sfr >> 8
-            sfr &= 32767
-            hi
-          case 4 => pbr
-          case 6 => rombr
-          case 11 => 4
-          case 12 => rambr
-          case 14 => cbr & 255
-          case 15 => cbr >> 8
-          case _ => 0
+      // A10 is not decoded. The holes between the GPRs, control
+      // registers and cache must never trigger a register side effect.
+      val port = a & 0x3ff
+      if has(32) && port != 0x30 && port != 0x31 && port != 0x3b then 0
+      else if port >= 0x100 && port < 0x300 then cache((port-0x100+cbr) & 511)
+      else if port < 32 then (r(port/2) >> (8*(port & 1))) & 255
+      else (port-0x30) match
+        case 0 => sfr & 255
+        case 1 =>
+          val hi = sfr >> 8
+          sfr &= 32767
+          hi
+        case 4 => pbr
+        case 6 => rombr
+        case 11 => 4
+        case 12 => rambr
+        case 14 => cbr & 255
+        case 15 => cbr >> 8
+        case _ => 0
     else if board.romSelected(addr) then
       if has(32) && (mode & 16) != 0 then vectors(a & 15) else memory(b,a)
     else
@@ -129,17 +132,19 @@ final class SuperFx private[scsnes](cart: Cartridge,board: GsuBoard) extends Exp
     if offset >= 0 then
       if !ownsRam then ramWrite(offset,v)
     else if bank < 64 && a >= 0x3000 && a < 0x3500 then
-      if a >= 0x3100 && a < 0x3300 then
-        val i = (a-0x3100+cbr) & 511
+      val port = a & 0x3ff
+      if has(32) && port != 0x30 && port != 0x3a then return
+      if port >= 0x100 && port < 0x300 then
+        val i = (port-0x100+cbr) & 511
         cache(i) = v
         if (i & 15) == 15 then valid(i >> 4) = true
-      else if (a & 63) < 32 then
+      else if port < 32 then
         val n = (a & 31)/2
         val shift = (a & 1)*8
         r(n) = (r(n) & ~(255 << shift)) | (v << shift)
         if n == 14 then requestRom()
         if (a & 31) == 31 then sfr |= 32
-      else (a & 15) match
+      else (port-0x30) match
         case 0 =>
           if has(32) && (v & 32) == 0 then
             stop()

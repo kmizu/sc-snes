@@ -134,6 +134,12 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
   def readHost(addr: Int,dma: Boolean): Int =
     hostCycle(addr,dma)
     busRead(addr,false,dma)
+  // FastROM takes the entire slot instead of leaving a slow ROM conflict
+  // for the following instruction. Keep the independent timer running.
+  private[scsnes] def holdForFastRom(clocks: Int): Unit =
+    releaseBus(clocks)
+    if (reg(0) & 32) == 0 then timer(clocks)
+  private[scsnes] def readFastRom(addr: Int): Int = busRead(addr,false,false)
   def writeHost(addr: Int,value: Int): Unit =
     hostCycle(addr,false)
     busWrite(addr,value,false)

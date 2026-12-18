@@ -893,6 +893,64 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(m.read(0x1fe),if clear then 6 else 7)
   }
 
+  test("SA-1 FastROM stalls even I-RAM code only during high-bank CPU ROM reads") {
+    for fast <- Seq(false,true); addr <- Seq(0x008000,0x808000,0xbf8000,0xc00000,0xffffff,0x800000,0x806000) do
+      val m = board(0x23,0x35)
+      val s = m.expansion.asInstanceOf[Sa1]
+      m.write(0x420d,if fast then 1 else 0)
+      s.write(0x222a,1)
+      for i <- 0 until 32 do s.write(i,0xe8) // INX
+      m.write(0x2200,0)
+      val paused = fast && addr >= 0x808000
+      for _ <- 1 to 4 do
+        val value = m.read(addr)
+        if addr == 0x808000 || addr == 0xc00000 then assertEquals(value,0x78)
+      assertEquals(s.cpu.x,if paused then 0 else 8,f"fast=$fast addr=$addr%06x")
+      if paused then
+        assertEquals(s.read(0x2302),6)
+        m.write(0x420d,0)
+        m.read(addr)
+        assertEquals(s.cpu.x,4)
+  }
+
+  test("SA-1 FastROM preserves partially executed CPU cycles and releases ROM immediately") {
+    val m = board(0x23,0x35)
+    val s = m.expansion.asInstanceOf[Sa1]
+    m.write(0x420d,1)
+    m.write(0x2204,0x80)
+    m.write(0x2200,0)
+    s.run(1) // SEI, three master clocks left
+    m.read(0x808000)
+    s.run(3)
+    assertEquals(s.cpu.pc,0x8001)
+    m.read(0xc00000)
+    s.run(4) // CLC, no stale ROM conflict
+    s.run(1)
+    assertEquals(s.cpu.pc,0x8003)
+  }
+
+  test("SA-1 FastROM DMA from high and low mirrors leaves the same I-RAM execution time") {
+    def trace(bank: Int): Int =
+      val b = rom()
+      b(0x7fd5) = 0x23
+      b(0x7fd6) = 0x35
+      // Start DMA, then halt the coprocessor so its counter is observable.
+      Seq(0xa9,1,0x8d,0x0b,0x42,0xa9,64,0x8d,0,0x22,0xdb)
+        .zipWithIndex.foreach((v,i) => b(i) = v.toByte)
+      val m = new Machine(Cartridge.parse(b))
+      val s = m.expansion.asInstanceOf[Sa1]
+      m.write(0x420d,1)
+      Seq(0,0x80,0,0x80,bank,128,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      s.write(0x222a,1)
+      Seq(0xe8,0x80,0xfd).zipWithIndex.foreach((v,i) => s.write(i,v))
+      m.write(0x2200,0)
+      m.frame(false)
+      assertEquals(m.read(0x7e0000),0xa9)
+      assert(s.cpu.x >= 100)
+      s.cpu.x
+    assertEquals(trace(0x80),trace(0))
+  }
+
   test("SA-1 ROM contention expires during a scheduler slice") {
     def trace(chunk: Int) =
       val m = board(0x23,0x35)

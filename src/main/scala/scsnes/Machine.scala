@@ -42,6 +42,9 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     else if cart.dsp2 then new Dsp2(cart)
     else if cart.dsp1 then new Dsp1(cart)
     else null
+  private val sa1Bus = expansion match
+    case chip: Sa1 => chip
+    case _ => null
   // Port handshakes can complete between consecutive CPU bus accesses.
   private val clockPorts = cart.sa1 || cart.armFirmware.nonEmpty || cart.spc7110 || cart.necFirmware.nonEmpty
   val lines = if cart.pal then 312 else 262
@@ -171,7 +174,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     if aluCycles > 0 then mathCycle()
     if clockPorts then expansion.run(6)
 
-  private def tick(addr: Int): Unit =
+  private def tick(addr: Int,fastSa1: Boolean = false): Unit =
     if !inDma then
       val speed =
         if (addr & 0x408000) != 0 then
@@ -184,14 +187,18 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       lastCycle = cycleTime
       busCycles += 1
       waitClocks += speed-6
-      if clockPorts then expansion.run(speed)
+      if fastSa1 then sa1Bus.holdForFastRom(speed)
+      else if clockPorts then expansion.run(speed)
 
   override def read(addr: Int): Int =
-    tick(addr)
+    val fastSa1 = sa1Bus != null && !inDma && addr >= 0x800000 &&
+      (addr & 0x408000) != 0 && (io(0x20d) & 1) != 0
+    tick(addr,fastSa1)
     val bank = addr >>> 16
     val lo = addr & 65535
     val special =
       if (bank & 0xfe) == 0x7e then -1
+      else if fastSa1 then sa1Bus.readFastRom(addr)
       else
         val slot = if bs == null then -1 else bs.access(addr,busValue,-1)
         if slot < 0 && expansion != null then expansion.readHost(addr,inDma) else slot

@@ -1400,6 +1400,42 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(s.read(0x400005),0)
   }
 
+  test("SA-1 multiplication settles after five cycles even across split clock slices") {
+    val s = board(0x23,0x35).expansion.asInstanceOf[Sa1]
+    s.write(0x2251,7)
+    for factor <- Seq(3,9) do
+      val previous = s.read(0x2306)
+      s.write(0x2253,factor)
+      s.write(0x2254,0)
+      s.write(0x2253,0xff)
+      for _ <- 1 to 9 do
+        s.run(1)
+        assertEquals(s.read(0x2306),previous)
+      s.run(1)
+      assertEquals(s.read(0x2306),7*factor)
+    s.write(0x2254,0)
+    s.write(0x2250,2)
+    s.run(10)
+    assertEquals(s.read(0x2306),0)
+  }
+
+  test("SA-1 STA to LDA needs a NOP for settled product in uncontended I-RAM") {
+    for delay <- 0 to 2; slice <- Seq(1,128) do
+      val m = board(0x23,0x35)
+      val s = m.expansion.asInstanceOf[Sa1]
+      s.write(0x222a,1)
+      s.write(0x2251,7)
+      s.write(0x2253,6)
+      val code = Seq(0x8d,0x54,0x22) ++ Seq.fill(delay)(0xea) ++
+        Seq(0xad,6,0x23,0x85,0x80,0xad,6,0x23,0x85,0x81,0xdb)
+      code.zipWithIndex.foreach((v,i) => s.write(i,v))
+      m.write(0x2200,0)
+      for _ <- 1 to 128/slice do s.run(slice)
+      assert(s.cpu.stopped)
+      assertEquals(s.read(0x80),if delay == 0 then 0 else 42)
+      assertEquals(s.read(0x81),42)
+  }
+
   test("SA-1 division matches hardware quotient and remainder through an I-RAM program") {
     // SnesLab SA-1 Hardware Behavior, Arithmetic Control, settled reads.
     val vectors = Seq(
@@ -1464,6 +1500,7 @@ class HardwareSuite extends munit.FunSuite:
     def set(base: Int,bytes: Int*): Unit = bytes.zipWithIndex.foreach((v,i) => s.write(base+i,v))
     def result = (0 to 3).map(i => s.read(0x2306+i) << (8*i)).reduce(_ | _)
     set(0x2250,0,0xf9,255,3,0)
+    s.run(10)
     assertEquals(result,-21)
     set(0x2250,1,0xf9,255,3,0)
     assertEquals(result,0x0001fffe)

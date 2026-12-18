@@ -12,6 +12,14 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
   for i <- 0 to 3 do reg(0x20+i) = i
   private var cpuWait, hostFlags, flags, h, v, hLatch, vLatch, bitPos, row = 0
   private var accumulator = 0L
+  private var pendingProduct = 0L
+  private var productWait = 0
+  // CPU instructions are issued atomically. Locate their bus accesses within
+  // the instruction so an absolute LDA includes its three fetch cycles.
+  private var instructionClocks = -1
+  override def idle(): Unit =
+    if instructionClocks >= 0 then instructionClocks += 2
+  private def accessStart = if instructionClocks < 0 then 0 else instructionClocks + stalls - 2
   private var overflow, converting, nmiSent = false
   // Host bus occupancy is recorded in master clocks and carried across
   // slices, including DMA bursts that outlast a CPU scheduling slice.
@@ -23,6 +31,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     else if (bank & 64) == 0 && a >= 0x3000 && a < 0x3800 then iramBusy += (if dma then 8 else 6)
     else if (bank >= 64 && bank < 80) || ((bank & 64) == 0 && a >= 0x6000 && a < 0x8000) then bwBusy += 8
   private def localCycle(addr: Int): Unit =
+    idle()
     val bank = addr >> 16
     val a = addr & 65535
     if bank >= 192 || ((bank & 64) == 0 && a >= 32768) then
@@ -149,7 +158,10 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     case 3 => hLatch >> 8
     case 4 => vLatch & 255
     case 5 => vLatch >> 8
-    case n if n >= 6 && n <= 10 => (accumulator >>> (8*(i-6))).toInt & 255
+    case n if n >= 6 && n <= 10 =>
+      // Approximate unsettled bits by retaining the previous result.
+      val result = if productWait > 0 && productWait <= accessStart then pendingProduct else accumulator
+      (result >>> (8*(i-6))).toInt & 255
     case 11 => if overflow then 128 else 0
     case 12 => streamByte() & 255
     case 13 =>
@@ -193,6 +205,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
       case 71 | 79 if (reg(48) & 176) == 160 => convertLine()
       case 80 =>
         if (value & 2) != 0 then
+          productWait = 0
           accumulator = 0L
           overflow = false
       case 84 => arithmetic()
@@ -209,8 +222,13 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     val b = word(83)
     val product = a*b.toShort
     (reg(80) & 3) match
-      case 0 => accumulator = product & 0xffffffffL
+      case 0 =>
+        if productWait > 0 && productWait <= accessStart then accumulator = pendingProduct
+        pendingProduct = product & 0xffffffffL
+        // Five SA-1 cycles from the end of the triggering write ($2254).
+        productWait = 10 + (if instructionClocks < 0 then 0 else instructionClocks + stalls)
       case 1 =>
+        productWait = 0
         // Only the quotient carries the dividend's sign. The hardware
         // divider leaves the magnitude in the remainder on divide by zero.
         val magnitude = math.abs(a)
@@ -219,6 +237,7 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
         accumulator = (remainder << 16) | ((if a < 0 then -quotient else quotient) & 65535L)
         reg(81) = 0; reg(82) = 0
       case _ =>
+        productWait = 0
         val sum = ((accumulator << 24) >> 24) + product
         overflow = sum >= (1L << 39) || sum < -(1L << 39)
         accumulator = sum & 0xffffffffffL
@@ -334,6 +353,9 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
     if (reg(0) & 32) != 0 then releaseBus(clocks) else execute(clocks)
 
   private def releaseBus(clocks: Int): Unit =
+    if productWait > 0 then
+      productWait = math.max(0,productWait-clocks)
+      if productWait == 0 then accumulator = pendingProduct
     romBusy = math.max(0,romBusy-clocks)
     iramBusy = math.max(0,iramBusy-clocks)
     bwBusy = math.max(0,bwBusy-clocks)
@@ -379,7 +401,9 @@ final class Sa1(cart: Cartridge) extends Expansion, Bus:
       stalls = 0
       val before = cpu.pc
       val inRom = cpu.pb >= 0xc00000 || ((cpu.pb & 0x400000) == 0 && before >= 32768)
+      instructionClocks = 0
       val cycles = cpu.step()
+      instructionClocks = -1
       // Non-sequential ROM fetches discard the second prefetched byte.
       if inRom && romBusy == 0 && ((cpu.pc-before) & 65535) > 4 then stalls += 2
       cpuWait = cycles*2 + stalls

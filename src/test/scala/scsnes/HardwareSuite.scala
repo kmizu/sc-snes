@@ -947,6 +947,27 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(m.read(0x213c),(wake+12+54+26)/4,s"pal=$pal v=$v prefix=$prefix")
   }
 
+  test("WAI defers IRQ sampling on the first idle after HDMA returns the bus") {
+    for h <- 275 to 280 do
+      val b = rom()
+      Array(0xcb,0xad,0x37,0x21,0xdb).map(_.toByte).copyToArray(b)
+      val m = new Machine(Cartridge.parse(b))
+      m.wram(0x100) = 1
+      m.wram(0x101) = 15
+      Seq(0,0,0,1,0x7e).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.write(0x420c,1)
+      m.write(0x4207,h & 255)
+      m.write(0x4208,1)
+      m.write(0x4200,16)
+      m.frame(false)
+      // First idle at 194, plus setup (24) and refresh (40). The
+      // request at 1104 takes the bus at 1110, aligns for 2, uses
+      // 3 slots, then aligns to 1140. IRQ is sampled at 1146.
+      val dot = (1146+12+26)/4
+      assertEquals(m.read(0x213c) | ((m.read(0x213c)&1)<<8),dot,s"H=$h")
+      assertEquals(m.ppu.r(0),15)
+  }
+
   test("HDMA interrupting INX delays the timer IRQ until the following INX") {
     val b = rom()
     b(0) = 0x58 // CLI followed by two-cycle INX instructions
@@ -3041,6 +3062,36 @@ class HardwareSuite extends munit.FunSuite:
       usb.close()
       pref.removeNode()
   }
+  test("DRAM refresh advances the 5A22 multiplier and divider by five steps") {
+    for divide <- Seq(false,true); padding <- 19 to 23 do
+      val b = rom()
+      java.util.Arrays.fill(b,0,padding,0xea.toByte)
+      // At 20 NOPs, STA completes at H=512 and LDA samples the
+      // arithmetic unit on its fourth cycle, starting at H=536.
+      Array(0xa9,1,0x8d,if divide then 6 else 3,0x42,
+        0xad,if divide then 0x17 else 0x16,0x42,0x85,0,0xdb).map(_.toByte).copyToArray(b,padding)
+      val m = new Machine(Cartridge.parse(b))
+      m.write(0x4202,0xff)
+      m.frame(false)
+      val steps = if padding >= 20 && padding <= 22 then 8 else 3
+      val expected = if divide then 0xffff >>> (8+steps) else (1 << steps)-1
+      assertEquals(m.wram(0)&255,expected,s"divide=$divide padding=$padding")
+  }
+
+  test("A DMA spanning refresh advances division only for the five refresh slots") {
+    for length <- Seq(4,64,96) do
+      val b = rom()
+      // Divide FFFF by 1, start DMA, then read the partial remainder.
+      Array(0xa9,1,0x8d,6,0x42,0x8d,11,0x42,0xad,0x16,0x42,0x85,0,0xdb)
+        .map(_.toByte).copyToArray(b)
+      val m = new Machine(Cartridge.parse(b))
+      Seq(0,0x32,0,1,0x7e,length,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.frame(false)
+      // Four STA cycles and three LDA cycles (including the prefetch).
+      val steps = if length == 4 then 7 else 12
+      assertEquals(m.wram(0)&255,(0xffff >>> steps)&255,s"length=$length")
+  }
+
   test("5A22 partial products, quotient latency and divide-by-zero on slow and fast buses") {
     val m = new Machine(Cartridge.parse(rom()))
     def word(reg: Int) = m.read(reg) | (m.read(reg+1) << 8)

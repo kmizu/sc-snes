@@ -89,10 +89,21 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
   private def stall(clocks: Int): Unit =
     waitClocks += clocks
     if clockPorts then expansion.run(clocks)
+  // Five eight-clock refresh slots clock the arithmetic unit even when
+  // the CPU is suspended. Charge the stall to the current bus owner.
+  private def dramRefresh(cpuCycle: Boolean): Unit =
+    refreshAt = Int.MaxValue
+    if cpuCycle then stall(40)
+    else
+      elapsed += 40
+      if clockPorts then expansion.run(40)
+    var slots = 5
+    while slots > 0 && aluCycles > 0 do
+      mathCycle()
+      slots -= 1
   private def refresh(at: Int): Unit =
     if at >= refreshAt then
-      stall(40)
-      refreshAt = Int.MaxValue
+      dramRefresh(true)
   private def poll(at: Int): Unit =
     events.advance(lineStart+at)
     polledIrq = lockAt != at && events.irq
@@ -410,9 +421,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       dmaOffset = 0
     while elapsed < end && dmaMask != 0 do
       if elapsed >= refreshAt then
-        elapsed += 40
-        if clockPorts then expansion.run(40)
-        refreshAt = Int.MaxValue
+        dramRefresh(false)
       else
         if hRequest != Int.MaxValue && elapsed >= hRequest+16 then
           val active = (hdma & io(0x20c)) != 0
@@ -613,9 +622,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       hRequest = if setupH then 12+dmaPhase(0) else if line < ppu.height then 1104 else Int.MaxValue
       refreshAt = 538-((fieldPhase+lineStart)&7)
       if elapsed >= refreshAt then
-        elapsed += 40
-        if clockPorts then expansion.run(40)
-        refreshAt = Int.MaxValue
+        dramRefresh(false)
       val light = if line <= ppu.height then ports(1).beam(line) else -1
       def detect(): Unit =
         slice(light*4)

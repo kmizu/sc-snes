@@ -85,7 +85,9 @@ final class BsMemory(image: Array[Byte]):
       case _ => data(offset) & 255
 
   private def program(offset: Int,value: Int,writable: Boolean): Unit =
-    if !writable then
+    // MCC gates command delivery separately. Its external write pin
+    // overrides the lock latched at reset, refresh, erase or lock.
+    if !writable && reported(offset >> 16) then
       failed(offset >> 16) = true
       status |= 0x12
     else
@@ -108,19 +110,20 @@ final class BsMemory(image: Array[Byte]):
         program(offset,value,writable)
         mode = 0x70
       case 0x20 | 0xa7 =>
-        if value != 0xd0 || !writable then
+        if value != 0xd0 then
           status |= 0x22
           failed(block) = true
         else
           val start = if previous == 0x20 then block else 0
           val end = if previous == 0x20 then block+1 else locks.length
-          java.util.Arrays.fill(data,start << 16,end << 16,0xff.toByte)
-          java.util.Arrays.fill(locks,start,end,false)
-          java.util.Arrays.fill(reported,start,end,false)
-          for i <- start until end do
+          // A protected sector is skipped even during a whole-pack erase.
+          for i <- start until end if writable || !reported(i) do
+            java.util.Arrays.fill(data,i << 16,(i+1) << 16,0xff.toByte)
+            locks(i) = false
+            reported(i) = false
             if erases(i) < Int.MaxValue then erases(i) += 1
-          metadataDirty = true
-          dirty = true
+            metadataDirty = true
+            dirty = true
         mode = 0x70
       case 0x38 | 0x77 | 0x97 | 0x99 =>
         if value != 0xd0 then status |= 0x30
@@ -137,10 +140,17 @@ final class BsMemory(image: Array[Byte]):
           failed(block) = true
           status |= 0x12
       case 0x74 => pages(page)(offset & 255) = value
-      case 0xe0 | 0x0c =>
+      case 0xe0 | 0x0c | 0xfb =>
         first = value
         firstOdd = (offset & 1) != 0
         pending = previous | 0x100
+      case 0x1fb =>
+        // The first address selects byte order, the second selects the
+        // destination pair. Toggling A0 keeps both bytes in one sector.
+        val dest = if firstOdd then offset ^ 1 else offset
+        program(dest,first,writable)
+        program(dest ^ 1,value,writable)
+        mode = 0x70
       // Counts encode length minus one. Load is little endian, while
       // page program selects the byte lanes by the first address.
       case 0x1e0 => remaining = 1 + first + (value << 8)
@@ -157,7 +167,7 @@ final class BsMemory(image: Array[Byte]):
         case 0x50 => clearErrors()
         case 0x70 | 0x71 | 0x75 | 0x90 => mode = value
         case 0x72 => page ^= 1
-        case 0x38 | 0x77 | 0x74 | 0xe0 | 0x0c | 0x10 | 0x40 | 0x20 | 0xa7 | 0x97 | 0x99 => pending = value
+        case 0x38 | 0x77 | 0x74 | 0xe0 | 0x0c | 0xfb | 0x10 | 0x40 | 0x20 | 0xa7 | 0x97 | 0x99 => pending = value
         case _ => ()
 
 final case class BsMedia(mcc: Boolean, direct: Option[Mapping], pack: Option[BsMemory])

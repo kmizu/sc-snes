@@ -345,6 +345,101 @@ class SatellaviewSuite extends munit.FunSuite:
     }
   }
 
+  test("MCC command gate and external lock override are independent across erase and reset") {
+    withPack { (dir,c) =>
+      val m = new Machine(c)
+      def gate(commands: Int,overrideLocks: Int): Unit =
+        m.write(0x0c5000,commands)
+        m.write(0x0d5000,overrideLocks)
+        m.write(0x0e5000,128)
+      def cmd(seq: Int*) = seq.foreach(m.write(0xc00000,_))
+      def program(addr: Int,v: Int): Unit =
+        cmd(0x40)
+        m.write(addr,v)
+        cmd(0xff)
+      val a = 0xc11234
+      val b = 0xc21234
+      gate(128,128)
+      program(a,0x5a)
+      program(b,0x5a)
+      cmd(0x77)
+      m.write(b,0xd0)
+      c.save(dir)
+      val reopened = Cartridge.load(dir.resolve("game.bs"),dir)
+      reopened.restore(dir)
+      val n = new Machine(reopened)
+      n.write(0x0c5000,128)
+      n.write(0x0e5000,128)
+      def send(seq: Int*) = seq.foreach(n.write(0xc00000,_))
+      send(0x10)
+      n.write(a,0)
+      send(0xff)
+      assertEquals(n.read(a),0x5a)
+      send(0x50,0x97,0xd0,0x10)
+      n.write(a,0x0f)
+      send(0x10)
+      n.write(b,0x0f)
+      send(0x71)
+      assertEquals(n.read(0xc10002),0xc0)
+      assertEquals(n.read(0xc20002),0xa0)
+      send(0xff)
+      assertEquals(n.read(a),10)
+      assertEquals(n.read(b),0x5a)
+      send(0x50,0xa7,0xd0,0xff)
+      assertEquals(n.read(a),255)
+      assertEquals(n.read(b),0x5a)
+      n.write(0x0c5000,0)
+      n.write(0x0d5000,128)
+      n.write(0x0e5000,128)
+      send(0x20)
+      n.write(b,0xd0)
+      assertEquals(n.read(b),0x5a)
+      n.write(0x0c5000,128)
+      n.write(0x0e5000,128)
+      send(0x20)
+      n.write(b,0xd0)
+      send(0xff)
+      assertEquals(n.read(b),255)
+    }
+  }
+
+  test("BS word programming toggles A0 within the last word and treats command bytes as data") {
+    for first <- 0 to 1; last <- 0 to 1 do
+      val p = new BsMemory(Array.fill[Byte](0x20000)(-1))
+      def word(writable: Boolean): Unit =
+        p.write(0,0xfb,writable)
+        p.write(first,0x97,writable)
+        p.write(0xfffe+last,0xd0,writable)
+        p.write(0,0xff,writable)
+      word(false)
+      assert(!p.needsSave)
+      word(true)
+      assertEquals(p.read(0xfffe+(first^last)),0x97)
+      assertEquals(p.read(0xfffe+(first^last^1)),0xd0)
+      assertEquals(p.read(0x10000),255)
+  }
+
+  test("BS page program checks each sector and skips locked sectors in erase history") {
+    val p = new BsMemory(Array.fill[Byte](0x20000)(-1))
+    def cmd(bytes: Int*) = bytes.foreach(p.write(0,_,false))
+    p.write(0,0x77,true)
+    p.write(0x10000,0xd0,true)
+    cmd(0x97,0xd0,0xe0,1,0)
+    p.write(255,0x12,false)
+    p.write(0,0x34,false)
+    cmd(0x0c,1)
+    p.write(0xffff,0,false)
+    cmd(0x71)
+    assertEquals(p.read(2),0xc0)
+    assertEquals(p.read(0x10002),0xa0)
+    cmd(0xff)
+    assertEquals(p.read(0xffff),0x12)
+    assertEquals(p.read(0x10000),255)
+    cmd(0x50,0xa7,0xd0,0x99,0xd0,0x72,0x75)
+    assertEquals(p.read(0),1)
+    assertEquals(p.read(8),0)
+  }
+
   test("BS flash page buffers isolate command bytes and wrap across a sector boundary") {
     val pack = new BsMemory(Array.fill[Byte](0x100000)(-1))
     def cmd(bytes: Int*) = bytes.foreach(pack.write(0,_,true))

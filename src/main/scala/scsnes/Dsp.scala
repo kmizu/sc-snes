@@ -51,9 +51,9 @@ final class Dsp(ram: Array[Int]):
   private var endLatch, envLatch, outLatch = 0
   private val dry, send, wet = new Array[Int](2)
   def write(addr: Int, value: Int): Unit =
-    // ENDX writes clear the DSP's flags immediately. The SPC700 can
-    // still read its own byte until the next voice publishes the latch.
-    reg(addr) = value
+    // blargg spc_dsp6: clear both the visible byte and any pending
+    // voice flags immediately, including during the echo phases.
+    reg(addr) = if addr == 0x7c then 0 else value
     if addr == 0x4c then pending = value
     if addr == 0x7c then endLatch = 0
     if (addr & 15) == 8 then envLatch = value

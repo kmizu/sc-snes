@@ -1,17 +1,22 @@
 package scsnes
 
 class EnvelopeSuite extends munit.FunSuite:
-  test("ENDX readback retains the written byte until the next voice publishes cleared flags") {
+  test("ENDX writes immediately clear visible and pending flags at every DSP phase") {
     for phase <- 0 until 32 do
-      val d = new Dsp(new Array[Int](65536))
-      d.advance(phase)
+      val ram = new Array[Int](65536)
+      ram(0x101) = 2
+      ram(0x103) = 2
+      ram(0x200) = 3
+      val d = new Dsp(ram)
+      d.write(0x5d,1)
+      d.write(0x6c,0x20)
+      d.write(3,0x10)
+      d.write(0x4c,1)
+      d.advance(16*32+phase)
+      assertEquals(d.reg(0x7c),1)
       d.write(0x7c,0xa5)
       for delta <- 0 until 32 do
-        val published = (0 until delta).exists { i =>
-          val slot = (phase+i)%32
-          slot <= 23 && slot%3 == 2
-        }
-        assertEquals(d.reg(0x7c),if published then 0 else 0xa5,s"phase=$phase delta=$delta")
+        assertEquals(d.reg(0x7c),0,s"phase=$phase delta=$delta")
         d.advance(1)
   }
 
@@ -49,7 +54,7 @@ class EnvelopeSuite extends munit.FunSuite:
     assertEquals(s.step(),5)
     assertEquals(s.step(),5) // write after phase 23
     assertEquals(s.step(),3)
-    assertEquals(s.a,0x5a)
+    assertEquals(s.a,0)
     s.step()
     s.step() // phase 2 of next sample has published the cleared flags
     assertEquals(s.a,0)

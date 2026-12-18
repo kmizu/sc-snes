@@ -61,7 +61,7 @@ object AudioChecks:
       val frames = if name == "spc_dsp6" then 9400 else 1500
       for _ <- 1 to frames do m.frame(false)
       val screen = text(m,0x600,0xc00)
-      require(screen.contains("PASSED TESTS") && !screen.contains("Failed") && m.apu.output(3) == 1,name)
+      require(screen.contains("PASSED TESTS") && !screen.contains("Failed") && m.apu.output(3) == 1,s"$name ${screen.replaceAll("[^!-~]+"," ")}")
       if name == "spc_dsp6" then require(screen.contains("Timing/Voice/V9 envx"),screen)
       println(s"blargg $name PASSED TESTS")
 

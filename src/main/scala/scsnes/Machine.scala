@@ -315,7 +315,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
           joy.setVblank(lineStart+t,ppu.height+1,fieldPhase)
     case r if r >= 0x2140 && r <= 0x217f =>
       syncAudioPort()
-      apu.input(r & 3) = v
+      apu.writeInput(r & 3,v,audioClock*2 >= clock)
     case 0x2180 =>
       wram(waddr) = v.toByte
       waddr = (waddr+1) & 131071

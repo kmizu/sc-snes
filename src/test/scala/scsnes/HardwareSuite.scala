@@ -2691,6 +2691,42 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(m.wram.take(2).map(_ & 255).toList,List(0,0x69),s"$pal $port")
   }
 
+  test("Identical 65C816 writes fall on opposite sides of the SPC input midpoint on NTSC and PAL") {
+    for pal <- Seq(false,true); port <- 0 to 3; n <- 0 until 6 do
+      val image = rom(pal=pal)
+      val padding = 2+3*n
+      java.util.Arrays.fill(image,0,padding,0xea.toByte)
+      Array(0xa9,0x73,0x8d,0x7c+port,0x21,0xdb).map(_.toByte).copyToArray(image,padding)
+      val m = new Machine(Cartridge.parse(image))
+      m.apu.pc = 0x200
+      m.apu.input(port) = 0x19
+      // The first read samples at 12.5+2n SPC clocks. The STA ends
+      // at master clock 260+42n, just before that on NTSC and after
+      // it on PAL. A second read should see the new byte on both.
+      Array(0xe4,0xf4+port,0xc4,0xf4,0xe4,0xf4+port,0xc4,0xf5,0xff)
+        .copyToArray(m.apu.ram,0x200+5+n)
+      m.frame(false)
+      assertEquals(m.read(0x2140),if pal then 0x19 else 0x73,s"$pal $port $n")
+      assertEquals(m.read(0x2141),0x73)
+  }
+
+  test("Multiple host writes in one SPC clock preserve the midpoint and the final pin level") {
+    for (ticks,speed) <- Seq(1,2,5,10).zipWithIndex; port <- 0 to 3 do
+      val s = new Spc()
+      s.pc = 0x200
+      Array(0x8f,10 | (speed << 6),0xf0,0xe4,0xf4+port,0xc4,0xf4,
+        0xe4,0xf4+port,0xc4,0xf5,0xff).copyToArray(s.ram,0x200)
+      s.run(7+(ticks-1)/2)
+      s.writeInput(port,0x21,false)
+      s.writeInput(port,0x43,true)
+      s.run(0)
+      s.writeInput(port,0x65,true)
+      s.writeInput(port^1,0x17,true)
+      s.run(100)
+      assertEquals(s.output(0),if (ticks&1) == 1 then 0x21 else 0x65,s"$ticks $port")
+      assertEquals(s.output(1),0x65)
+  }
+
   test("Every SPC700 opcode resumes across one-clock slices with the same registers and memory") {
     for op <- 0 to 255; speed <- Seq(0,0x60,0x90) do
       def setup() =

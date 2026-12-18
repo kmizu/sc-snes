@@ -7,6 +7,17 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
   val ram = new Array[Int](65536)
   val dsp = new Dsp(ram)
   val input, output = new Array[Int](4)
+  // The host runs us to whole clocks. Preserve what was on the pins
+  // at the midpoint even if it writes several times before clock end.
+  private val midpointInput = new Array[Int](4)
+  private var midpointMask = 0
+  private[scsnes] def writeInput(port: Int,value: Int,afterMidpoint: Boolean): Unit =
+    val bit = 1 << port
+    if afterMidpoint && (midpointMask & bit) == 0 then
+      midpointInput(port) = input(port)
+      midpointMask |= bit
+    input(port) = value
+
   private val timer, counter, divider, target = new Array[Int](3)
   // DSP echo may overwrite ARAM $00f0-$00ff. The S-SMP's I/O latches
   // remain independent of those bytes, including the two auxiliary ports.
@@ -47,6 +58,7 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
   // over SOU_TRN, or leave it idle while servicing N-SPC commands.
   private[scsnes] def startSgbDriver(address: Int): Unit =
     spent = 0
+    midpointMask = 0
     hostIdle = address < 0
     halted = false
     haltIdle = false
@@ -59,6 +71,14 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
       test = 0x0a
 
   def run(clocks: Int): Unit =
+    if clocks <= 0 then return
+    if midpointMask != 0 then
+      runSlice(1)
+      midpointMask = 0
+      if clocks > 1 then runSlice(clocks-1)
+    else runSlice(clocks)
+
+  private def runSlice(clocks: Int): Unit =
     var left = clocks
     try
       while left > 0 do
@@ -137,11 +157,13 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
     synced = elapsed
     if flatBus == null then
       val speed = speedAt(address)
-      // CPUIO reads sample halfway through the wait. Round a half clock
-      // up to the next whole SPC clock available to the host scheduler.
+      // Only odd-length waits sample between whole clock edges.
       if reading && (address & 0xfffc) == 0xf4 then
         val sample = position+(ticks(speed)+1)/2
-        if spent < sample && sample <= budget then reads(elapsed) = input(address & 3)
+        if spent < sample && sample <= budget then
+          val port = address & 3
+          val latched = (ticks(speed)&1) != 0 && (midpointMask & (1 << port)) != 0
+          reads(elapsed) = if latched then midpointInput(port) else input(port)
       spend(1,speed)
     completed = elapsed
     completedWaits = waits

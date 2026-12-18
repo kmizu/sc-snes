@@ -136,8 +136,8 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
   private var shortLine = false
   private def hdot(at: Int) = Ppu.dot(horizontalClock(at),shortLine && at < lineLength)
   private var lineStart = 0
-  private def syncJoy(): Unit =
-    joy.advance(lineStart+cycleTime)
+  private def syncJoy(at: Int): Unit =
+    joy.advance(lineStart+at)
   // The 5A22 shifts one bit per CPU cycle. A read sees the value before
   // that cycle's shift, so software can observe a partial product or quotient.
   private def mathCycle(): Unit =
@@ -264,7 +264,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
         ppu.endLine(line)
       ppu.readAt(r & 63,hdot(readTime),verticalLine(readTime),busValue,io(0x201) >= 128,video)
     case r if r >= 0x2140 && r <= 0x217f =>
-      syncAudioPort()
+      syncAudioPort(readTime)
       apu.output(r & 3)
     case 0x2180 =>
       val b = wram(waddr) & 255
@@ -274,7 +274,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     case r if r >= 0x219a && r <= 0x219f && receiver != null => if r == 0x219a then 16 else 0
     case 0x2800 if cart.rtc.isDefined => (busValue & 0xf0) | cart.rtc.get.read()
     case 0x4016 | 0x4017 =>
-      syncJoy()
+      syncJoy(readTime)
       val i = reg & 1
       val b = ports(i).read(joy.strobe,io(0x201))
       (busValue & 0xc0) | (if i == 1 then 28 else busValue & 60) | b
@@ -287,12 +287,12 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       val b = events.readIrq()
       (busValue & 127) | (if b then 128 else 0)
     case 0x4212 =>
-      syncJoy()
+      syncJoy(readTime)
       val h = horizontalClock(readTime)
       (if verticalLine(readTime) > ppu.height then 128 else 0) | (if h < 4 || h >= 1096 then 64 else 0) | (if joy.busy then 1 else 0) | (busValue & 62)
     case 0x4213 => io(0x201)
     case r if r >= 0x4218 && r <= 0x421f =>
-      syncJoy()
+      syncJoy(readTime)
       io(r & 1023)
     case r if r >= 0x4214 && r <= 0x4217 => io(r & 1023)
     case r if r >= 0x4300 && r < 0x4380 =>
@@ -314,7 +314,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
           events.setVblank(ppu.height+1)
           joy.setVblank(lineStart+t,ppu.height+1,fieldPhase)
     case r if r >= 0x2140 && r <= 0x217f =>
-      syncAudioPort()
+      syncAudioPort(cycleTime)
       apu.writeInput(r & 3,v,audioClock*2 >= clock)
     case 0x2180 =>
       wram(waddr) = v.toByte
@@ -323,17 +323,17 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     case 0x2182 => waddr = (waddr & 0x100ff) | (v << 8)
     case 0x2183 => waddr = (waddr & 65535) | ((v & 1) << 16)
     case r if r >= 0x2188 && r <= 0x2199 && receiver != null =>
-      if r == 0x2197 || r == 0x2199 then syncAudioPort()
+      if r == 0x2197 || r == 0x2199 then syncAudioPort(cycleTime)
       receiver.write(r,v)
     case 0x2801 => cart.rtc.foreach(_.write(v))
     case 0x4016 =>
-      syncJoy()
+      syncJoy(cycleTime)
       joy.write((v & 1) != 0)
     case r if r >= 0x4300 && r < 0x4380 =>
       val index = dmaRegister(r)
       if index >= 0 then io(index) = v
     case r if r >= 0x4200 && r <= 0x420d =>
-      if r <= 0x4201 then syncJoy()
+      if r <= 0x4201 then syncJoy(cycleTime)
       val prev = io(r & 1023)
       io(r & 1023) = v
       r match
@@ -576,10 +576,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
   private var audioLimit = 0
   private var fieldSamples = -1
   private var carrySamples = 0
-  private def syncAudioPort(): Unit =
-    // Port transfers can form an entire handshake within one CPU slice.
-    // Include access clocks already charged for the current instruction.
-    val time = cycleTime
+  private def syncAudioPort(time: Int): Unit =
     if !running then return
     // A bus access can land in the next field. Synchronize the ports
     // through that access, but split the mixed PCM at the field edge.

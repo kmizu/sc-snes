@@ -765,6 +765,31 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(ports(1).read(joy.strobe,255),next(1) | (next(2)<<1))
   }
 
+  test("CPU samples busy, serial pads and JOY1 before the last four clocks of a read") {
+    for pal <- Seq(false,true); v <- Seq(225,240); (reg,offset) <- Seq(
+      (0x4212,0),(0x4016,256),(0x4017,256),(0x4016,512),(0x4017,512),(0x4218,384),(0x4212,4224)
+    ); delta <- (if offset == 256 then Seq(-64,64) else Seq(-4,-2,0,2)) do
+      val b = rom(pal=pal)
+      val trigger = if v == 225 then 307198 else 327678
+      val at = trigger+offset+delta
+      val refreshes = at/1364 + (if at%1364 >= 540 then 1 else 0)
+      val delay = at-186-refreshes*40-(if reg < 0x4200 then 32 else 26)
+      val pairs = delay%14/2
+      val nops = delay/14-pairs
+      java.util.Arrays.fill(b,0,nops,0xea.toByte)
+      val code = Array.fill(pairs)(Array(0xa9,0)).flatten ++ Array(0xad,reg&255,reg>>8,0x85,0,0xdb)
+      code.map(_.toByte).copyToArray(b,nops)
+      val m = new Machine(Cartridge.parse(b))
+      // Bracket refresh for B to Y, then probe the exact edge for Y to Select.
+      m.pads(0) = if offset == 256 then 0x8000 else 0xc000
+      m.pads(1) = m.pads(0)
+      m.write(0x2133,if v == 240 then 4 else 0)
+      m.write(0x4200,1)
+      m.frame(false)
+      val rising = offset == 0 || offset == 384
+      assertEquals(m.wram(0)&1,if (delta >= 0) == rising then 1 else 0,s"$pal $v $reg $offset $delta")
+  }
+
   test("65C816 disabling auto-read after the first bit cancels the transfer even on immediate re-enable") {
     for pal <- Seq(false,true); padding <- 0 until 8 do
       val image = rom(pal=pal)
@@ -2675,6 +2700,20 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(cart.linearRom(66559),99)
     assertEquals(cart.linearRom(131071),99)
     assertEquals(cart.linearRom(131072),0x78)
+  }
+
+  test("APUIO reads exclude an SPC response arriving during the last four master clocks") {
+    for pal <- Seq(false,true); port <- 0 to 3 do
+      val b = rom(pal=pal)
+      // LDA samples at 228 and ends at 232. SPC clock 11 lands
+      // between them in both regions. The second LDA sees the reply.
+      Array(0xa9,0,0xad,0x40+port,0x21,0x85,0,0xad,0x7c+port,0x21,0x85,1,0xdb)
+        .map(_.toByte).copyToArray(b)
+      val m = new Machine(Cartridge.parse(b))
+      m.apu.pc = 0x200
+      Array(0,0,0,0x8f,0x47,0xf4+port,0xff).copyToArray(m.apu.ram,0x200)
+      m.frame(false)
+      assertEquals(m.wram.take(2).map(_&255).toList,List(0,0x47))
   }
 
   test("65C816 reads a mirrored APUIO port before and after the SPC700 write completes") {

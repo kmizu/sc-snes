@@ -507,7 +507,12 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     lockAt = -1
     polledNmi = false
     val masked = (cpu.p & 4) != 0
-    val cycles = cpu.step()
+    val instructionCycles = cpu.step()
+    // WAI loops on single six-clock idle cycles. Its final idle only
+    // happens once an interrupt has been seen, even if I masks the IRQ.
+    val waiting = cpu.waiting && !cpu.stopped
+    if waiting then idle()
+    var cycles = if waiting then busCycles else instructionCycles
     // Let an independently clocked chip assert IRQ during earlier idle
     // cycles, before sampling the final (possibly discarded fetch) cycle.
     if clockPorts then
@@ -521,7 +526,10 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
         sampleCartridge()
     if checked != lastCycle then poll(lastCycle)
     val irq = polledIrq || (lockAt != lastCycle && cartridgeIrq)
-    if polledNmi || irq then cpu.waiting = false
+    if waiting && (polledNmi || irq) then
+      cpu.waiting = false
+      idle()
+      cycles += 1
     cpu.nmi = polledNmi
     val maskAtPoll = cpu.opcode match
       case 0x58 | 0x78 | 0x28 | 0xc2 | 0xe2 => masked

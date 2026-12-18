@@ -898,6 +898,55 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(m.read(0x1ff),128,label)
   }
 
+  test("5A22 WAI polls every idle cycle and spends one extra idle waking on masked and vectored IRQ") {
+    for pal <- Seq(false,true); masked <- Seq(true,false); h <- 55 to 90 do
+      val image = rom(pal=pal)
+      val entry = if masked then 0 else 1
+      image(0) = 0x58 // CLI when unmasked
+      image(entry) = 0xcb.toByte
+      image(entry+1) = 0xdb.toByte
+      image(0x7ffe) = 0
+      image(0x7fff) = 0x81.toByte
+      val target = if masked then entry+1 else 0x100
+      Array(0xad,0x37,0x21,0xdb).map(_.toByte).copyToArray(image,target)
+      val m = new Machine(Cartridge.parse(image))
+      m.write(0x4207,h)
+      m.write(0x4208,0)
+      m.write(0x4200,16)
+      m.frame(false)
+      // First idle follows opcode fetch. IRQ becomes visible one
+      // comparator poll after the match. SLHV samples 4 clocks before
+      // LDA ends. All accesses are before the first DRAM refresh.
+      val first = 186 + entry*14 + 8
+      val wake = first + ((4*h+18-first+5)/6)*6
+      val latch = wake + 12 + (if masked then 0 else 54) + 26
+      assertEquals(m.cpu.pc,0x8000+target+4)
+      assertEquals(m.read(0x213c),latch/4,s"pal=$pal masked=$masked H=$h")
+  }
+
+  test("WAI wakes on NMI across DRAM refresh and returns to the instruction after WAI") {
+    for pal <- Seq(false,true); v <- Seq(225,240); prefix <- 0 to 2 do
+      val image = rom(pal=pal)
+      java.util.Arrays.fill(image,0,prefix,0xea.toByte)
+      image(prefix) = 0xcb.toByte
+      image(prefix+1) = 0xe8.toByte
+      image(prefix+2) = 0xdb.toByte
+      image(0x7ffa) = 0
+      image(0x7ffb) = 0x81.toByte
+      Array(0xad,0x37,0x21,0x40).map(_.toByte).copyToArray(image,0x100)
+      val m = new Machine(Cartridge.parse(image))
+      m.write(0x2133,if v == 240 then 4 else 0)
+      m.write(0x4200,128)
+      m.frame(false)
+      // Remove the refresh stalls before rounding to the next idle.
+      val phase = 186 + prefix*14 + 8 + v*40
+      val wake = 6 + Math.floorMod(phase-v*1364-6,6)
+      assertEquals(m.cpu.x,1)
+      assertEquals(m.cpu.pc,0x8003+prefix)
+      assertEquals(m.read(0x213d),v)
+      assertEquals(m.read(0x213c),(wake+12+54+26)/4,s"pal=$pal v=$v prefix=$prefix")
+  }
+
   test("HDMA interrupting INX delays the timer IRQ until the following INX") {
     val b = rom()
     b(0) = 0x58 // CLI followed by two-cycle INX instructions

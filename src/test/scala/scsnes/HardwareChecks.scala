@@ -137,13 +137,26 @@ object HardwareChecks:
 
     for (name,hash) <- Seq("colourmath" -> 0xd18390fd,"dizworld" -> 0x2bf2232d,
       "elasticity" -> 0xe5f093f0,"extbgtest" -> 0x7772599b,"palcycle" -> 0xab6a364f,
-      "smalltext" -> 0xe0751532,"twoship" -> 0x0ae75424) do
+      "smalltext" -> 0x04b59316,"twoship" -> 0x0ae75424) do
       val m = load(name)
       step(m,140)
       val p = m.ppu
       val code = java.util.Arrays.hashCode(p.pixels)
       println(f"$name ${p.width}x${p.rows} $code%08x")
-      if name == "smalltext" then require(p.width == 512 && p.rows == 478)
+      if name == "smalltext" then
+        require(p.width == 512 && p.rows == 478)
+        // Reconstruct the original 512x512 text image from the pinned ROM's
+        // text.nmt and text.chr, independently of PPU state and DMA.
+        // The first visible scanline (V=1) shows source rows 2 and 3.
+        val rom = m.cart.rom
+        val gray = Array(0xff000000,0xffffffff,0xff7b7b7b)
+        for y <- 2 until 480; x <- 0 until 512 do
+          val entry = 0x24000 + 2*((y/8)*32+x/16)
+          val tile = (rom(entry) & 255) | ((rom(entry+1) & 3) << 8)
+          val offset = 0x20000 + (tile+x%16/8)*16 + 2*(y%8)
+          val bit = 7-x%8
+          val index = ((rom(offset) >> bit) & 1) | (((rom(offset+1) >> bit) & 1) << 1)
+          require(p.pixels((y-2)*512+x) == gray(index),s"smalltext source pixel ($x,$y)")
       require(code == hash,name)
       m.pads(0) = 0x81a0
       step(m,40)

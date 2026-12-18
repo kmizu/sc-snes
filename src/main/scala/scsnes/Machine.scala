@@ -463,6 +463,9 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
   private def horizontal(init: Boolean): Unit =
     val channels = hdma & io(0x20c)
     if channels == 0 then return
+    // Setup primes the first transfer on every channel, but only
+    // enabled channels reload their table address and line counter.
+    if init then java.util.Arrays.fill(transfer,true)
     if dmaStarted then
       if dmaChannel >= 0 && (channels & (1 << dmaChannel)) != 0 then finishChannel()
       dmaMask &= ~channels

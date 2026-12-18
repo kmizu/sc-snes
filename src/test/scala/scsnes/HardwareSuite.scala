@@ -3248,6 +3248,63 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(1),1)
   }
 
+  test("Late HDMA channels inherit the shared setup transfer flag but keep their own pointers") {
+    for channel <- 0 until 8; setup <- Seq(false,true); indirect <- Seq(false,true) do
+      val b = rom()
+      // Wait for V=3, then enable just the late channel before HBlank.
+      Array(0xcb,0xa9,1 << channel,0x8d,0x0c,0x42,0xdb).map(_.toByte).copyToArray(b)
+      val m = new Machine(Cartridge.parse(b))
+      val other = (channel+1)&7
+      def configure(n: Int,values: Int*): Unit =
+        values.zipWithIndex.foreach((v,i) => m.write(0x4300+16*n+i,v))
+      // The setup channel ends immediately. A1T of the late channel
+      // points elsewhere so reinitializing it would miss the payload.
+      configure(other,0,0,0,1,0x7e)
+      configure(channel,if indirect then 64 else 0,0,0,4,0x7e,0,3,0x7e,0,2,1)
+      m.wram(0x100) = 0
+      m.wram(0x200) = 0
+      m.wram(0x201) = 0
+      m.wram(0x300) = 0x80.toByte
+      m.write(0x2100,15)
+      m.ppu.palette(0) = 31
+      m.write(0x4209,3)
+      m.write(0x420a,0)
+      m.write(0x4200,32)
+      if setup then m.write(0x420c,1 << other)
+      m.frame()
+      val label = s"channel=$channel setup=$setup indirect=$indirect"
+      val base = 0x4300+16*channel
+      assertEquals(m.ppu.pixels(2*512),0xffff0000,label)
+      assertEquals(m.ppu.pixels(3*512),if setup then 0xff000000 else 0xffff0000,label)
+      assertEquals(m.ppu.r(0),if !setup then 15 else if indirect then 128 else 0,label)
+      assertEquals(m.read(base+8) | (m.read(base+9)<<8),if indirect || setup then 0x202 else 0x201,label)
+      assertEquals(m.read(base+10),0,label)
+  }
+
+  test("Pausing HDMA preserves a held or repeating line until re-enabled") {
+    for repeat <- Seq(false,true); pal <- Seq(false,true) do
+      val b = rom(pal=pal)
+      // Disable at V=1, schedule the next timer, acknowledge TIMEUP,
+      // then restore HDMA at V=4 without rewriting any channel state.
+      Array(0xcb,0x9c,0x0c,0x42,0xa9,4,0x8d,9,0x42,0xad,0x11,0x42,
+        0xcb,0xa9,1,0x8d,0x0c,0x42,0xdb).map(_.toByte).copyToArray(b)
+      val m = new Machine(Cartridge.parse(b))
+      val table = if repeat then Seq(0x82,15,0,0) else Seq(2,15,1,0,0)
+      table.zipWithIndex.foreach((v,i) => m.write(0x200+i,v))
+      Seq(0,0,0,2,126).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.ppu.palette(0) = 31
+      m.write(0x4209,1)
+      m.write(0x420a,0)
+      m.write(0x4200,32)
+      m.write(0x420c,1)
+      m.frame()
+      for row <- 0 to 6 do
+        val red = row < (if repeat then 4 else 5)
+        assertEquals(m.ppu.pixels(row*512),if red then 0xffff0000 else 0xff000000,s"$repeat $pal $row")
+      assertEquals(m.read(0x4308),table.length)
+      assertEquals(m.read(0x430a),0)
+  }
+
   test("NMI sees HDMA from the last visible HBlank but no extra transfer during vblank") {
     for pal <- Seq(false,true); height <- Seq(224,239); indirect <- Seq(false,true); render <- Seq(false,true) do
       val image = rom(pal=pal)

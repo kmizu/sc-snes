@@ -54,6 +54,14 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
   val pads = new Array[Int](8)
   val ports = Array.tabulate(2)(new ControllerPort(pads,_,() => ppu.height))
   private val io = Array.fill(0x400)(0)
+  java.util.Arrays.fill(io,0x300,0x380,255)
+  // Each DMA channel decodes twelve bytes. F aliases B and C..E
+  // have no storage, so reads retain the CPU's memory data register.
+  private def dmaRegister(addr: Int): Int =
+    (addr & 15) match
+      case 12 | 13 | 14 => -1
+      case 15 => (addr & 1023)-4
+      case _ => addr & 1023
   private var busValue, waddr, line, elapsed, waitClocks, hdma = 0
   private var audioClock = 0L
   private var aluCycles, aluShift, busCycles = 0
@@ -286,7 +294,10 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     case r if r >= 0x4218 && r <= 0x421f =>
       syncJoy()
       io(r & 1023)
-    case r if r >= 0x4214 && r <= 0x4217 || r >= 0x4300 && r < 0x4380 => io(r & 1023)
+    case r if r >= 0x4214 && r <= 0x4217 => io(r & 1023)
+    case r if r >= 0x4300 && r < 0x4380 =>
+      val index = dmaRegister(r)
+      if index < 0 then busValue else io(index)
     case _ => busValue
 
   private def writeIO(reg: Int, v: Int,previous: Int): Unit = reg match
@@ -318,7 +329,9 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     case 0x4016 =>
       syncJoy()
       joy.write((v & 1) != 0)
-    case r if r >= 0x4300 && r < 0x4380 => io(r & 1023) = v
+    case r if r >= 0x4300 && r < 0x4380 =>
+      val index = dmaRegister(r)
+      if index >= 0 then io(index) = v
     case r if r >= 0x4200 && r <= 0x420d =>
       if r <= 0x4201 then syncJoy()
       val prev = io(r & 1023)

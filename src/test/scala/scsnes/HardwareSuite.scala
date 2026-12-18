@@ -488,8 +488,8 @@ class HardwareSuite extends munit.FunSuite:
     // STA $420B starts a bank transfer. INC $01 must run just once afterwards.
     Array(0xa9,1,0x8d,0x0b,0x42,0xe6,1,0xdb).map(_.toByte).copyToArray(bytes)
     val m = new Machine(Cartridge.parse(bytes))
-    m.write(0x4301,0xc0)
-    m.write(0x4304,0x7e)
+    // Mode 0, increment from $7E0000, zero count selects 65536 bytes.
+    Seq(0,0xc0,0,0,0x7e,0,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
     def word(at: Int): Int = m.read(at) | (m.read(at+1)<<8)
     m.frame(false)
     val sent = word(0x4302)
@@ -3090,6 +3090,48 @@ class HardwareSuite extends munit.FunSuite:
       // Four STA cycles and three LDA cycles (including the prefetch).
       val steps = if length == 4 then 7 else 12
       assertEquals(m.wram(0)&255,(0xffff >>> steps)&255,s"length=$length")
+  }
+
+  test("Busy WRMPYB and WRDIVB writes replace the accumulator but do not restart the active shift") {
+    for divide <- Seq(false,true); trigger <- Seq(0x4203,0x4206) do
+      val m = new Machine(Cartridge.parse(rom()))
+      m.write(0x4202,0xff)
+      m.write(0x4204,0x34)
+      m.write(0x4205,0x12)
+      m.write(if divide then 0x4206 else 0x4203,3)
+      for _ <- 1 to 3 do m.read(0x808000)
+      m.write(trigger,7)
+      val seed = if trigger == 0x4203 then 0 else 0x1234
+      assertEquals(m.read(0x4216),seed & 255)
+      for _ <- 1 to (if divide then 11 else 3) do m.read(0x808000)
+      def result(addr: Int) = m.read(addr) | (m.read(addr+1) << 8)
+      assertEquals(result(0x4216),if divide then seed%3 else seed+240*3)
+      assertEquals(result(0x4214),if divide then seed/3 else 3)
+  }
+
+  test("DMA registers power up high, mirror B at F and leave C through E on open bus") {
+    val m = new Machine(Cartridge.parse(rom()))
+    for n <- 0 until 8 do
+      val base = 0x4300+n*16
+      for reg <- (0 to 11) :+ 15 do assertEquals(m.read(base+reg),255,s"channel=$n reg=$reg")
+      m.write(base+11,0x10+n)
+      assertEquals(m.read(0x800000+base+15),0x10+n)
+      m.write(0x3f0000+base+15,0x20+n)
+      for reg <- 12 to 14 do
+        m.write(base+reg,0xaa)
+        m.write(0x7e0000,reg+n)
+        assertEquals(m.read(0xbf0000+base+reg),reg+n)
+    for n <- 0 until 8 do assertEquals(m.read(0x430b+n*16),0x20+n)
+  }
+
+  test("65C816 DMA register holes return the last operand byte on absolute and long reads") {
+    val image = rom()
+    Array(0xa9,0x59,0x8d,0x4f,0x43,0xad,0x4b,0x43,0x85,0,
+      0xad,0x4c,0x43,0x85,1,0xaf,0x4e,0x43,0x81,0x85,2,0xdb)
+      .map(_.toByte).copyToArray(image)
+    val m = new Machine(Cartridge.parse(image))
+    m.frame(false)
+    assertEquals(m.wram.take(3).map(_ & 255).toList,List(0x59,0x43,0x81))
   }
 
   test("5A22 partial products, quotient latency and divide-by-zero on slow and fast buses") {

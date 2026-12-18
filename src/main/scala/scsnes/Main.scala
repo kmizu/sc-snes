@@ -212,7 +212,7 @@ class Player extends Application:
 
   private def save(): Unit = current.foreach { m =>
     twin.save()
-    if m.cart.pack.exists(_.dirty) || (m.cart.battery && (!Arrays.equals(m.cart.ram,snapshot) || m.cart.clockDirty)) then
+    if m.cart.pack.exists(_.needsSave) || (m.cart.battery && (!Arrays.equals(m.cart.ram,snapshot) || m.cart.clockDirty)) then
       m.cart.save(saves)
       snapshot = m.cart.ram.clone()
   }

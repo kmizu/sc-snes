@@ -302,6 +302,49 @@ class SatellaviewSuite extends munit.FunSuite:
     assertEquals(pack.data(0),0.toByte)
   }
 
+  test("BS lock-only saves and erase history follow the pack across restarts") {
+    withPack { (dir,c) =>
+      val key = c.pack.get.id
+      val file = dir.resolve(key+".bsmeta")
+      val flash = dir.resolve(key+".bsflash")
+      def reopen() =
+        val next = Cartridge.pair(dir.resolve(BsMedia.file),dir.resolve("game.bs"),dir)
+        next.restore(dir)
+        next
+      def bus(cart: Cartridge) =
+        val m = new Machine(cart)
+        for bank <- Seq(12,13,14) do m.write((bank << 16) | 0x5000,128)
+        m
+      val m = bus(c)
+      m.write(0xc00000,0x77)
+      m.write(0xcf0000,0xd0)
+      c.save(dir)
+      assert(Files.exists(file))
+      assert(!Files.exists(flash))
+      val next = reopen()
+      val n = bus(next)
+      Seq(0x97,0xd0,0x71).foreach(n.write(0xc00000,_))
+      assertEquals(n.read(0xcf0002),0x80)
+      assertEquals(n.read(0xce0002),0xc0)
+      for i <- 1 to 2 do
+        n.write(0xc00000,0x20)
+        n.write(0xcf0000,0xd0)
+      next.save(dir)
+      assertEquals(Files.size(flash),pack().length.toLong)
+      val restored = bus(reopen())
+      def command(bytes: Int*) = bytes.foreach(restored.write(0xc00000,_))
+      command(0x97,0xd0,0x71)
+      assertEquals(restored.read(0xcf0002),0xc0)
+      command(0x99,0xd0,0x72,0x75)
+      assertEquals((0 to 3).map(i => restored.read(0xc0ffd8+i)).toList,List(2,0,0,128))
+      assertEquals(restored.read(0xc0ffd0),0)
+      Files.write(file,Array[Byte](1))
+      intercept[IllegalArgumentException](reopen())
+      Files.delete(file)
+      assert(reopen().pack.get.data.sameElements(Files.readAllBytes(flash)))
+    }
+  }
+
   test("BS flash page buffers isolate command bytes and wrap across a sector boundary") {
     val pack = new BsMemory(Array.fill[Byte](0x100000)(-1))
     def cmd(bytes: Int*) = bytes.foreach(pack.write(0,_,true))

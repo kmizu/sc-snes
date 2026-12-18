@@ -121,6 +121,10 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
 
   def restore(dir: Path): Unit =
     pack.foreach { p =>
+      val meta = dir.resolve(p.id+".bsmeta")
+      if Files.exists(meta) then
+        require(Files.size(meta) == p.metadataSize,"BS Memory metadata size")
+        p.restoreMetadata(Files.readAllBytes(meta))
       val file = dir.resolve(p.id+".bsflash")
       if Files.exists(file) then
         require(Files.size(file) == p.data.length,"BS Memory size")
@@ -160,9 +164,11 @@ final class Cartridge private (val rom: Array[Byte], val mapping: Mapping, firmw
         Files.write(tmp, bytes)
         Files.move(tmp, dir.resolve(key + extension), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
       finally Files.deleteIfExists(tmp)
-    pack.filter(_.dirty).foreach { p =>
-      persist(".bsflash",p.data,p.id)
+    pack.filter(_.needsSave).foreach { p =>
+      if p.dirty then persist(".bsflash",p.data,p.id)
+      if p.metadataDirty then persist(".bsmeta",p.metadata,p.id)
       p.dirty = false
+      p.metadataDirty = false
     }
     for (key,start,length) <- saves do persist(".srm",ram.slice(start,start+length),key)
     gb.flatMap(_.rtc).filter(_.dirty).foreach { r =>

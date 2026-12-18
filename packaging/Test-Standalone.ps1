@@ -49,7 +49,12 @@ try {
         $base[0x7ffd] = 0x81
         ([byte[]](0x5c,0,2,0xc0)).CopyTo($base,0x100)
         $pack = [byte[]]::new(1MB)
-        ([byte[]](0xa9,0x4d,0x8f,0,0x50,0x10,0xa9,0x50,0x8f,1,0x50,0x10,0x80,0xfe)).CopyTo($pack,0x200)
+        # Enable pack commands and writes, commit MCC, then lock sector 15.
+        ([byte[]](
+            0xa9,0x80,0x8f,0,0x50,0x0c,0x8f,0,0x50,0x0d,0x8f,0,0x50,0x0e,
+            0xa9,0x77,0x8f,0,0,0xc0,0xa9,0xd0,0x8f,0,0,0xcf,
+            0xa9,0x4d,0x8f,0,0x50,0x10,0xa9,0x50,0x8f,1,0x50,0x10,0x80,0xfe
+        )).CopyTo($pack,0x200)
         [IO.File]::WriteAllBytes("$test/BS-X.bin",$base)
         $file = 'memory pack.bs'
         [IO.File]::WriteAllBytes("$test/$file",$pack)
@@ -191,7 +196,12 @@ try {
             $hash = (Get-FileHash -LiteralPath "$test/BS-X.bin").Hash.ToLowerInvariant()
             $saved = [IO.File]::ReadAllBytes("$test/saves/$hash.srm")
             if ($saved.Length -ne 32KB -or $saved[0] -ne 0x4d -or $saved[1] -ne 0x50) { throw 'BS-X pack did not write SRAM' }
-            Write-Output 'OK: BS-X BIOS executed memory pack and persisted SRAM'
+            $packHash = (Get-FileHash -LiteralPath "$test/$file").Hash.ToLowerInvariant()
+            $meta = [IO.File]::ReadAllBytes("$test/saves/$packHash.bsmeta")
+            if ($meta.Length -ne 68 -or $meta[64] -ne 128 -or (Test-Path -LiteralPath "$test/saves/$packHash.bsflash")) {
+                throw 'BS-X sector lock should change metadata only'
+            }
+            Write-Output 'OK: BS-X BIOS executed memory pack and persisted SRAM and sector lock'
         }
         if ($Ipl) {
             $saved = [IO.File]::ReadAllBytes($save)

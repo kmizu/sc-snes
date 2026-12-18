@@ -19,6 +19,38 @@ final class BsMemory(image: Array[Byte]):
   // https://raw.githubusercontent.com/ares-emulator/ares/master/ares/sfc/slot/bsmemory/bsmemory.cpp
   private val pages = Array.ofDim[Int](2,256)
   private val locks = new Array[Boolean](data.length >> 16)
+  private val erases = new Array[Int](locks.length)
+  private[scsnes] var metadataDirty = false
+  def needsSave: Boolean = dirty || metadataDirty
+
+  // BSM1 followed by one big-endian word per sector, lock in bit 31.
+  private val magic = 0x42534d31
+  private[scsnes] def metadataSize = 4 + 4*locks.length
+  private[scsnes] def metadata: Array[Byte] =
+    val out = java.nio.ByteBuffer.allocate(metadataSize).putInt(magic)
+    for i <- locks.indices do out.putInt(erases(i) | (if locks(i) then Int.MinValue else 0))
+    out.array()
+
+  private[scsnes] def restoreMetadata(bytes: Array[Byte]): Unit =
+    val in = java.nio.ByteBuffer.wrap(bytes)
+    require(bytes.length == metadataSize && in.getInt() == magic,"BS Memory metadata")
+    for i <- locks.indices do
+      val word = in.getInt()
+      locks(i) = word < 0
+      erases(i) = word & Int.MaxValue
+    metadataDirty = false
+
+  private def uploadHistory(): Unit =
+    val buffer = pages(page)
+    buffer(6) = 6
+    buffer(7) = 0
+    for i <- erases.indices do
+      // The 1 MiB chip uses four groups of four records. Larger
+      // chips use the gaps between groups and then between records.
+      val pos = ((i & 3) << 3) | ((i & 12) << 4) | ((i & 16) << 1) | ((i & 32) >> 3)
+      val word = erases(i) | Int.MinValue
+      for b <- 0 until 4 do buffer(pos+b) = (word >>> (8*b)) & 255
+    page ^= 1
   private val reported = Array.fill(locks.length)(true)
   private val failed = new Array[Boolean](locks.length)
   private var page, first, remaining = 0
@@ -85,15 +117,20 @@ final class BsMemory(image: Array[Byte]):
           java.util.Arrays.fill(data,start << 16,end << 16,0xff.toByte)
           java.util.Arrays.fill(locks,start,end,false)
           java.util.Arrays.fill(reported,start,end,false)
+          for i <- start until end do
+            if erases(i) < Int.MaxValue then erases(i) += 1
+          metadataDirty = true
           dirty = true
         mode = 0x70
-      case 0x38 | 0x77 | 0x97 =>
+      case 0x38 | 0x77 | 0x97 | 0x99 =>
         if value != 0xd0 then status |= 0x30
+        else if previous == 0x99 then uploadHistory()
         else if previous == 0x97 then Array.copy(locks,0,reported,0,locks.length)
         else if previous == 0x38 then
           for i <- info.indices do pages(page)(2*i) = info(i)
           page ^= 1
         else if writable then
+          if !locks(block) then metadataDirty = true
           locks(block) = true
           reported(block) = true
         else
@@ -120,7 +157,7 @@ final class BsMemory(image: Array[Byte]):
         case 0x50 => clearErrors()
         case 0x70 | 0x71 | 0x75 | 0x90 => mode = value
         case 0x72 => page ^= 1
-        case 0x38 | 0x77 | 0x74 | 0xe0 | 0x0c | 0x10 | 0x40 | 0x20 | 0xa7 | 0x97 => pending = value
+        case 0x38 | 0x77 | 0x74 | 0xe0 | 0x0c | 0x10 | 0x40 | 0x20 | 0xa7 | 0x97 | 0x99 => pending = value
         case _ => ()
 
 final case class BsMedia(mcc: Boolean, direct: Option[Mapping], pack: Option[BsMemory])

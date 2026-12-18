@@ -3171,6 +3171,31 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(m.read(source),if direction == 0 then 66 else 0)
       assertEquals(m.read(0x4302),1)
   }
+  test("Blocked DMA A-bus ports still clock WMDATA exactly once in either direction") {
+    val m = new Machine(Cartridge.parse(rom()))
+    val ports = Seq(0x2100,0x2180,0x21ff,0x4000,0x4016,0x41ff,0x4200,0x4201,0x421f,0x4300,0x431b,0x437f)
+    for bank <- Seq(0,0x3f,0x80,0xbf); addr <- ports; direction <- Seq(0,128) do
+      m.write(0x2181,0)
+      m.write(0x2182,1)
+      m.write(0x2183,0)
+      m.wram(0x100) = 0x55
+      m.wram(0x101) = 0x66
+      m.write(0x431b,0x11)
+      m.pads(0) = 0x8000
+      m.write(0x4016,1)
+      m.write(0x4016,0)
+      Seq(direction,0x80,addr&255,addr>>8,bank,1,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.write(0x420b,1)
+      val label = f"bank=$bank%02x addr=$addr%04x direction=$direction"
+      assertEquals(m.wram(0x100)&255,if direction == 0 then 0 else 0x55,label)
+      assertEquals(m.read(0x2180),0x66,label)
+      assertEquals(m.read(0x4016)&1,1,label)
+      assertEquals(m.read(0x4213),255,label)
+      assertEquals(m.read(0x431b),0x11,label)
+      assertEquals(m.ppu.r(0),128,label)
+      assertEquals(m.read(0x4302) | (m.read(0x4303)<<8),addr+1,label)
+  }
+
   test("HDMA table reads cannot consume WRAM or controller ports in mirrored I/O banks") {
     for bank <- Seq(0,0x3f,0x80,0xbf); address <- Seq(0x2180,0x4016,0x4201,0x4300); mode <- Seq(1,65) do
       val m = new Machine(Cartridge.parse(rom()))
@@ -3221,6 +3246,37 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(word(0x4312),0x400)
     assertEquals(word(0x4315),0)
     assertEquals(m.read(1),1)
+  }
+
+  test("NMI sees HDMA from the last visible HBlank but no extra transfer during vblank") {
+    for pal <- Seq(false,true); height <- Seq(224,239); indirect <- Seq(false,true); render <- Seq(false,true) do
+      val image = rom(pal=pal)
+      image(0) = 0xcb.toByte
+      image(1) = 0xdb.toByte
+      image(0x7ffa) = 0
+      image(0x7ffb) = 0x81.toByte
+      // Save NTRL and the low byte of A2A or DAS at NMI entry.
+      Array(0xad,10,0x43,0x85,0,0xad,if indirect then 5 else 8,0x43,0x85,1,0x40)
+        .map(_.toByte).copyToArray(image,0x100)
+      val m = new Machine(Cartridge.parse(image))
+      m.write(0x2133,if height == 239 then 4 else 0)
+      m.ppu.palette(0) = 31
+      // Lines 0 through height-1 select full brightness. The final
+      // HBlank sets brightness to zero after the last visible pixel.
+      val table = if indirect then Seq(127,0,3,height-127,1,3,0x82,2,3,0)
+                  else Seq(127,15,height-127,15,0x82,0,7,0)
+      table.zipWithIndex.foreach((v,i) => m.write(0x200+i,v))
+      Seq(15,15,0,7).zipWithIndex.foreach((v,i) => m.write(0x300+i,v))
+      Seq(if indirect then 64 else 0,0,0,2,126,0,0,126).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.write(0x420c,1)
+      m.write(0x4200,128)
+      m.frame(render)
+      val label = s"pal=$pal height=$height indirect=$indirect render=$render"
+      assertEquals(m.wram(0)&255,0x81,label)
+      assertEquals(m.wram(1)&255,if indirect then 3 else 6,label)
+      assertEquals(m.read(0x430a),0x81,label)
+      assertEquals(m.ppu.r(0),0,label)
+      if render then assertEquals(m.ppu.pixels((height-1)*512+255),0xffff0000,label)
   }
 
   test("HDMA direct and indirect tables run one-shot and repeating lines then terminate") {

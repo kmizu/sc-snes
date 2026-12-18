@@ -632,7 +632,9 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       pendingH = false
       rendered = false
       setupH = line == 0
-      hRequest = if setupH then 12+dmaPhase(0) else if line < ppu.height then 1104 else Int.MaxValue
+      // HDMA runs on line zero and every displayed line, including
+      // the HBlank immediately before the first vblank scanline.
+      hRequest = if setupH then 12+dmaPhase(0) else if line <= ppu.height then 1104 else Int.MaxValue
       refreshAt = 538-((fieldPhase+lineStart)&7)
       if elapsed >= refreshAt then
         dramRefresh(false)

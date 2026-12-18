@@ -17,6 +17,8 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
   var pc = bootstrap(62) | (bootstrap(63) << 8)
   private var control = 128
   private var hostIdle, halted = false
+  private var haltIdle = false
+  private var haltPhase = 0
   private def has(bit: Int) = (p & bit) != 0
   private def flag(bit: Int, state: Boolean): Unit = p = if state then p | bit else p & ~bit
   private def nz(v: Int, mask: Int = 255): Int =
@@ -30,6 +32,8 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
   private[scsnes] def startSgbDriver(address: Int): Unit =
     hostIdle = address < 0
     halted = false
+    haltIdle = false
+    haltPhase = 0
     if !hostIdle then
       control = 0
       pc = address & 65535
@@ -43,7 +47,10 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
       if hostIdle then
         advance(debt,debt)
         debt = 0
-      else debt -= step()
+      else if halted && flatBus == null then
+        advanceHalt(debt)
+        debt = 0
+      else debt -= execute(flatBus == null)
 
   // The DSP shares ARAM with the CPU. Even a plain RAM store can
   // coincide with a sample fetch or echo write in the same instruction.
@@ -61,14 +68,34 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
     val actual = count*ticks(speed)
     waits += actual-count
     advance(actual,count << speed)
+  private def speedAt(address: Int): Int =
+    val io = (address & 0xfff0) == 0xf0 || (address >= 0xffc0 && (control & 128) != 0)
+    if io then test >> 6 else (test >> 4)&3
+
+  // A host slice can end inside either the repeated PC read or the
+  // internal idle. Keep the timer clock ratio across partial waits.
+  private def advanceHalt(clocks: Int): Unit =
+    var left = clocks
+    while left > 0 do
+      val speed = if haltIdle then test >> 6 else speedAt(pc)
+      val length = ticks(speed)
+      val n = left.min(length-haltPhase)
+      val end = haltPhase+n
+      advance(n,((end << speed)/length)-((haltPhase << speed)/length))
+      left -= n
+      haltPhase = end
+      if end == length then
+        if !haltIdle then readData(pc)
+        haltIdle = !haltIdle
+        haltPhase = 0
+
   private def access(address: Int): Unit =
     val internal = test >> 6
     if elapsed > synced then spend(elapsed-synced,internal)
     elapsed += 1
     synced = elapsed
     if flatBus != null then return
-    val io = (address & 0xfff0) == 0xf0 || (address >= 0xffc0 && (control & 128) != 0)
-    spend(1,if io then internal else (test >> 4)&3)
+    spend(1,speedAt(address))
 
   private def pulse(i: Int): Unit =
     if (control & (1 << i)) != 0 then
@@ -103,6 +130,9 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
     val t = addr & 65535
     access(t)
     if flatBus != null then return flatBus.read(t)
+    readData(t)
+
+  private def readData(t: Int): Int =
     t match
       case 240 | 241 | 250 | 251 | 252 => 0
       case 242 => dspAddress
@@ -217,7 +247,9 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
   private def move(at: Int,v: Int): Unit =
     read(at) // MOV stores first read the destination, including clear-on-read counters
     write(at,v)
-  def step(): Int =
+  def step(): Int = execute(false)
+
+  private def execute(scheduled: Boolean): Int =
     elapsed = 0
     synced = 0
     waits = 0
@@ -228,6 +260,9 @@ final class Spc(private val bootstrap: Array[Int] = Spc.loader, private val flat
       spend(1,test >> 6)
       return 2+waits
     val op = next()
+    if scheduled && (op == 0xef || op == 0xff) then
+      halted = true
+      return 1+waits
     val lo = op & 15
     val mode = op & 31
     val kind = op >> 5

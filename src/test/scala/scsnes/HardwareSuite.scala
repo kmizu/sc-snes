@@ -2677,6 +2677,41 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(cart.linearRom(131072),0x78)
   }
 
+  test("SPC700 SLEEP and STOP never emit a DSP sample ahead of the host clock") {
+    for op <- Seq(0xef,0xff); internal <- 0 to 3; external <- 0 to 3 do
+      val spc = new Spc()
+      spc.pc = 0x200
+      Array(0x8f,10 | (internal << 6) | (external << 4),0xf0,op,0x8f,42,0xf4)
+        .copyToArray(spc.ram,0x200)
+      // MOV TEST,#imm and the halt opcode have finished by clock 35.
+      spc.run(40)
+      for t <- 41 to 256 do
+        spc.run(1)
+        assertEquals(spc.dsp.samples,t/32,s"op=$op i=$internal e=$external clock=$t")
+      assertEquals(spc.pc,0x204)
+      assertEquals(spc.output(0),0)
+  }
+
+  test("SPC700 halted timers retain their clock ratios across fragmented host slices") {
+    val duration = Array(1,2,5,10)
+    for op <- Seq(0xef,0xff); internal <- 0 to 3; external <- 0 to 3; split <- Seq(false,true) do
+      val spc = new Spc()
+      spc.pc = 0x200
+      Array(0x8f,1,0xfc,0x8f,4,0xf1,0x8f,10 | (internal << 6) | (external << 4),0xf0,op)
+        .copyToArray(spc.ram,0x200)
+      // Three MOVs, opcode fetch, then 37 pairs of PC read and idle.
+      val clocks = 15 + 38*duration(external) + 37*duration(internal)
+      val timerTicks = 15 + (38 << external) + (37 << internal)
+      if split then for _ <- 0 until clocks do spc.run(1)
+      else spc.run(clocks)
+      assertEquals(spc.dsp.samples,clocks/32)
+      // The SGB driver handoff disables counting but leaves T2OUT readable.
+      spc.startSgbDriver(0x300)
+      Array(0xe4,0xff,0xc4,0xf4,0xff).copyToArray(spc.ram,0x300)
+      spc.run(10)
+      assertEquals(spc.output(0),(timerTicks/16)&15,s"$op $internal $external split=$split")
+  }
+
   test("SPC700 IPL rechecks a transient command without accepting stale port data") {
     val s = new Spc()
     def until(done: => Boolean): Unit =

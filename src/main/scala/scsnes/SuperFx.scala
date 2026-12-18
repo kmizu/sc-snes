@@ -1,9 +1,47 @@
 package scsnes
 
+// S-CPU address decoding only. The GSU has its own internal memory map.
+private[scsnes] enum GsuBoard:
+  case C0N, CA, CB
+
+  def ramOffset(addr: Int): Int =
+    val bank = addr >>> 16
+    val b = bank & 127
+    if bank == 126 || bank == 127 then -1
+    else if this == C0N then
+      if b >= 96 then addr else -1
+    else if (addr & 0x40e000) == 0x6000 then addr & 8191
+    else if (b & 126) == 112 && (bank < 128 || this == CA) then addr
+    else -1
+
+  def romSelected(addr: Int): Boolean =
+    val b = (addr >>> 16) & 127
+    if this == C0N then b < 32 && (addr & 32768) != 0
+    else (this == CA || addr < 0x800000) && b < 96 && (addr & 0x408000) != 0
+
+private[scsnes] object GsuBoard:
+  // Normalized image SHA-256 and board IDs from ares mia/Database/Super Famicom.bml.
+  // Modified and unidentified images retain the common mirrored CA layout.
+  private val known = Map(
+    "bc819454a2082f93b03ad3dc11795eb8cd4ccec72a41560462a91b6f0edd432f" -> C0N,
+    "e4df822294a12919b35cd73a1ca24105418ca2c2bc5e08f887fe1d10b3e4f200" -> C0N,
+    "2a25bf4c1a4fc64f9312ddf039f5b3e8949054cbaeb4f86d1ccd9ea2bb779643" -> C0N,
+    "3857b5294ea8f7468849437bb2d8271564e8a0ff30774622e9c872bcbd53a84d" -> C0N,
+    "82e39dfbb3e4fe5c28044e80878392070c618b298dd5a267e5ea53c8f72cc548" -> C0N,
+    "2c0bac12a7866fad1cb306da768a201c12f2520332df1ef51cba1576db21ff06" -> C0N,
+    "bd763c1a56365c244be92e6cffefd318780a2a19eda7d5baf1c6d5bd6c1b3e06" -> CB,
+    "aceb9ac7cfd68e6740de47ad1a19be70d4efe3974caa4aa8ec50b0a0a6672e47" -> CB,
+    "824f07e93c9ad38fe408af561e8979e3c0211f0c6c98aeb6e6bc85cd6f9edc91" -> CB,
+    "1c12660c99571692d2fba4ba871a1086b115486697e789f85fb939c55eeec7c7" -> CB,
+    "d45e26eb10c323ecd480e5f2326b223e29264c3adde67f48f0d2791128e519e8" -> CB,
+    "9b4957466798bbdb5b43a450bbb60b2591ae81d95b891430f62d53ca62e8bc7b" -> CB)
+  def identify(id: String): GsuBoard = known.getOrElse(id,CA)
+
 /** Super FX (GSU) cartridge. R15 addresses the byte being prefetched, so
   * a taken jump still executes the instruction in the one-byte pipeline.
   * Cache and memory costs approximate the two GSU clock settings. */
-final class SuperFx(cart: Cartridge) extends Expansion:
+final class SuperFx private[scsnes](cart: Cartridge,board: GsuBoard) extends Expansion:
+  def this(cart: Cartridge) = this(cart,GsuBoard.identify(cart.id))
   private val r = new Array[Int](16)
   private val cache = new Array[Int](512)
   private val valid = new Array[Boolean](32)
@@ -75,17 +113,17 @@ final class SuperFx(cart: Cartridge) extends Expansion:
           case 14 => cbr & 255
           case 15 => cbr >> 8
           case _ => 0
-    else if b < 64 && a >= 0x6000 && a < 0x8000 then ramRead(a & 8191)
-    else if b >= 96 then ramRead(addr)
-    else if b >= 64 || a >= 0x8000 then
+    else if board.romSelected(addr) then
       if has(32) && (mode & 16) != 0 then vectors(a & 15) else memory(b,a)
-    else -1
+    else
+      val offset = board.ramOffset(addr)
+      if offset < 0 then -1 else ramRead(offset)
 
   def writeHost(addr: Int,v: Int): Unit =
     val bank = (addr >> 16) & 127
     val a = addr & 65535
-    if bank >= 96 then ramWrite(addr,v)
-    else if bank < 64 && a >= 0x6000 && a < 0x8000 then ramWrite(a & 8191,v)
+    val offset = board.ramOffset(addr)
+    if offset >= 0 then ramWrite(offset,v)
     else if bank < 64 && a >= 0x3000 && a < 0x3500 then
       if a >= 0x3100 && a < 0x3300 then
         val i = (a-0x3100+cbr) & 511

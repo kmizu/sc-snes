@@ -1578,6 +1578,55 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(s.read(0x230d),0x18)
     assertEquals(s.read(0x230c),0x78)
   }
+  test("Super FX C0N, CA and CB boards decode host ROM and RAM independently of DMA") {
+    import GsuBoard.*
+    assertEquals(identify("3857b5294ea8f7468849437bb2d8271564e8a0ff30774622e9c872bcbd53a84d"),C0N)
+    assertEquals(identify("bd763c1a56365c244be92e6cffefd318780a2a19eda7d5baf1c6d5bd6c1b3e06"),CB)
+    for pcb <- GsuBoard.values do
+      val image = rom()
+      image(0x7fd6) = 0x15
+      image(0x7fda) = 0x33
+      image(0x7fbd) = 7
+      val cart = Cartridge.parse(image)
+      val g = new SuperFx(cart,pcb)
+      g.writeHost(0x700000,0x12)
+      g.writeHost(0x710000,0x34)
+      for dma <- Seq(false,true); bank <- 0 to 255; lo <- Seq(0,0x5fff,0x6000,0x7fff,0x8000,0xffff) do
+        def banks(start: Int,end: Int) = bank >= start && bank <= end
+        val low = banks(0,63) || banks(128,191)
+        val window = low && lo >= 0x6000 && lo < 0x8000 && pcb != C0N
+        val ram = pcb match
+          case C0N => banks(96,125) || banks(224,255)
+          case CA => banks(112,113) || banks(240,241)
+          case CB => banks(112,113)
+        val mapped = pcb match
+          case C0N => (banks(0,31) || banks(128,159)) && lo >= 0x8000
+          case CA => (low && lo >= 0x8000) || banks(64,95) || banks(192,223)
+          case CB => (bank < 64 && lo >= 0x8000) || banks(64,95)
+        val addr = bank*65536+lo
+        val expected =
+          if window then cart.ram(lo-0x6000) & 255
+          else if ram then cart.ram(addr & 0x1ffff) & 255
+          else if mapped then image(if low then (bank%2)*32768+lo-32768 else lo) & 255
+          else -1
+        assertEquals(g.readHost(addr,dma),expected,f"$pcb bank=$bank%02x lo=$lo%04x")
+      assertEquals(g.readHost(0x700000,false),0x12)
+      assertEquals(g.readHost(0x710000,false),0x34)
+  }
+
+  test("Super FX unmapped banks cannot corrupt game RAM or reveal plain LoROM data") {
+    val m = board(0x20,0x15)
+    m.write(0x700012,0xa5)
+    for bank <- Seq(0x60,0x6f,0x72,0x7d,0xe0,0xef,0xf2,0xff); lo <- Seq(0x12,0x8012) do
+      val addr = (bank << 16) | lo
+      m.write(addr,0x37)
+      m.write(0x7e0000,0x69)
+      assertEquals(m.read(addr),0x69)
+      assertEquals(m.read(0x700012),0xa5)
+    assertEquals(m.read(0xf00012),0xa5)
+    assertEquals(m.read(0xbf6012),0xa5)
+  }
+
   test("Super FX cold cache and uncached ROM prefetch wait for all clocks at either CLSR speed") {
     for speed <- 0 to 1; pc <- Seq(0,0x8000); split <- Seq(false,true) do
       val image = rom()

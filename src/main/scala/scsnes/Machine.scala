@@ -574,13 +574,19 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
 
   private var audioPosition = 0
   private var audioLimit = 0
+  private var fieldSamples = -1
+  private var carrySamples = 0
   private def syncAudioPort(): Unit =
     // Port transfers can form an entire handshake within one CPU slice.
     // Include access clocks already charged for the current instruction.
     val time = cycleTime
-    // An access in the last instruction or DMA slot can cross a field
-    // boundary. Keep later PCM out of this field's buffer.
-    audioTo(time.min(audioLimit))
+    if !running then return
+    // A bus access can land in the next field. Synchronize the ports
+    // through that access, but split the mixed PCM at the field edge.
+    if time > audioLimit && fieldSamples < 0 then
+      audioTo(audioLimit)
+      fieldSamples = apu.dsp.samples
+    audioTo(time)
 
   private def audioTo(end: Int): Unit =
     if end <= audioPosition then return
@@ -612,7 +618,12 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
     video = render || ppu.interlacedTiming
     running = true
     line = 0
-    apu.dsp.samples = 0
+    val dsp = apu.dsp
+    if carrySamples > 0 then
+      System.arraycopy(dsp.pcm,fieldSamples*4,dsp.pcm,0,carrySamples*4)
+    dsp.samples = carrySamples
+    fieldSamples = -1
+    carrySamples = 0
     if cart.gb.nonEmpty then expansion.asInstanceOf[SuperGameBoy].present(ppu)
     ppu.beginFrame()
     hdma = 255 // a disabled channel can still be enabled during the field
@@ -663,6 +674,9 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       lineStart += length
       joy.advance(lineStart)
       line += 1
+    if fieldSamples >= 0 then
+      carrySamples = dsp.samples-fieldSamples
+      dsp.samples = fieldSamples
     fieldPhase = (fieldPhase+fieldClocks)&255
     running = false
 

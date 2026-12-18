@@ -2967,13 +2967,71 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(spc.ram(0xffc0),0x65)
   }
 
+  test("APUIO accesses beyond the field boundary use next-field time without moving its PCM") {
+    for pal <- Seq(false,true); write <- Seq(false,true) do
+      val lines = if pal then 312 else 262
+      val image = rom(pal=pal)
+      // 186 reset clocks, 40 refresh clocks per line. End the absolute
+      // access 24 clocks past the boundary, starting 6 clocks before it.
+      val delay = 1324*lines+24-186-30
+      val pairs = (delay%14)/2
+      val nops = delay/14-pairs
+      java.util.Arrays.fill(image,0,nops,0xea.toByte)
+      val code = Array.fill(pairs)(Array(0xa9,0x71)).flatten ++
+        Array(if write then 0x8d else 0xad,0x40,0x21,0x85,0,0xdb)
+      code.map(_.toByte).copyToArray(image,nops)
+      val m = new Machine(Cartridge.parse(image))
+      m.cpu.a = 0x71
+      val spc = m.apu
+      val quota = (1364L*lines*1024000/m.clock).toInt
+      spc.pc = 0x200
+      spc.input(0) = 0x39
+      // The port read samples half a clock into the next field, or
+      // the port write completes one full clock into it.
+      val lead = quota+1-(if write then 3 else 5)
+      if (lead&1) != 0 then spc.ram(0x200) = 0xe4 // three clocks instead of a NOP
+      val start = 0x200+lead/2+(lead&1)
+      val program = if write then Array(0xe4,0xf4,0xc4,0xf5,0xff) else Array(0x8f,0x53,0xf4,0xff)
+      program.copyToArray(spc.ram,start)
+      // Put a sample boundary at the first clock of the next field.
+      val phase = 31-(quota&31)
+      // A changing stereo noise voice exposes duplicated or missing
+      // samples even when the field totals happen to be correct.
+      val reference = new Dsp(new Array[Int](65536))
+      for d <- Seq(reference,spc.dsp) do
+        d.write(0x6c,0x3f)
+        d.write(0x3d,1)
+        d.write(0,127)
+        d.write(1,64)
+        d.write(0x0c,127)
+        d.write(0x1c,127)
+        d.write(7,127)
+        d.write(0x4c,1)
+      spc.dsp.advance(phase)
+      reference.advance(phase+quota)
+      m.frame(false)
+      val first = spc.dsp.samples
+      assertEquals(first,(quota+phase)/32)
+      assertEquals(java.util.Arrays.mismatch(spc.dsp.pcm,0,first*4,reference.pcm,0,first*4),-1)
+      m.frame(false)
+      val clocks = 2728L*lines-(if pal then 0 else 4)
+      assertEquals(first+spc.dsp.samples,((clocks*1024000/m.clock+phase)/32).toInt)
+      reference.samples = 0
+      reference.advance((clocks*1024000/m.clock).toInt-quota)
+      val bytes = reference.samples*4
+      assert(reference.pcm.take(4).exists(_ != 0))
+      assertEquals(java.util.Arrays.mismatch(spc.dsp.pcm,0,bytes,reference.pcm,0,bytes),-1)
+      if write then assertEquals(spc.output(1),0x39,s"PAL=$pal")
+      else assertEquals(m.wram(0)&255,0x53,s"PAL=$pal")
+  }
+
   test("two 64 KiB DMA transfers into the APU cannot overrun a field of audio") {
     val bytes = rom()
     Array(0xa9,3,0x8d,0x0b,0x42,0xdb).map(_.toByte).copyToArray(bytes)
     val m = new Machine(Cartridge.parse(bytes))
     for ch <- 0 to 1 do
-      m.write(0x4301+ch*16,0x40)
-      m.write(0x4304+ch*16,0x7e)
+      Seq(0,0x40+ch,0,0,0x7e+ch,0,0).zipWithIndex.foreach((v,i) => m.write(0x4300+ch*16+i,v))
+      m.wram((ch << 16)+65535) = (0x31+ch).toByte
     var total = 0
     for _ <- 1 to 4 do
       m.frame(false)
@@ -2981,6 +3039,7 @@ class HardwareSuite extends munit.FunSuite:
       assert(n >= 531 && n <= 534,s"$n samples")
       total += n
     assert(m.cpu.stopped)
+    assertEquals(m.apu.input.take(2).toList,List(0x31,0x32))
     assert(math.abs(total-2130) <= 1)
   }
 

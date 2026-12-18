@@ -24,12 +24,46 @@ final class Sound extends AutoCloseable:
   private val format = new AudioFormat(32000f,16,2,true,false)
   private val line: SourceDataLine = AudioSystem.getSourceDataLine(format)
   line.open(format,12800)
-  line.start()
-  def play(dsp: Dsp): Unit =
-    val bytes = dsp.samples*4
-    if line.available() >= bytes then line.write(dsp.pcm,0,bytes)
-  def flush(): Unit = line.flush()
+  private val output = new PcmOutput(line)
+  def ready: Boolean = output.ready
+  def play(dsp: Dsp): Unit = output.submit(dsp.pcm,dsp.samples*4)
+  def flush(): Unit = output.flush()
   def close(): Unit = line.close()
+
+/** The player checks ready before running another field, so the DSP buffer
+  * stays valid even if the mixer only accepts part of a field on this pulse.
+  */
+private[scsnes] final class PcmOutput(line: SourceDataLine):
+  private val prefill = math.min(7680,line.getBufferSize) // 60 ms at 32 kHz stereo
+  private var primed = 0
+  private var pcm = Array.emptyByteArray
+  private var offset, end = 0
+
+  def ready: Boolean =
+    if offset < end then
+      val count = math.min(end-offset,line.available()) & ~3
+      if count > 0 then
+        val written = line.write(pcm,offset,count)
+        offset += written
+        if primed < prefill then
+          primed += written
+          if primed >= prefill then line.start()
+    offset == end
+
+  def submit(data: Array[Byte], length: Int): Unit =
+    require(offset == end)
+    pcm = data
+    offset = 0
+    end = length
+    ready
+    ()
+
+  def flush(): Unit =
+    line.stop()
+    line.flush()
+    primed = 0
+    offset = 0
+    end = 0
 
 class Player extends Application:
   private val pref = Preferences.userRoot().node(sys.props.getOrElse("scsnes.prefs","sc-snes"))
@@ -123,7 +157,7 @@ class Player extends Application:
         val m = current.get
         if due == 0 || now-due > m.frameNanos*4 then due = now
         var updated = false
-        while now >= due do
+        while now >= due && (muted || audio.forall(_.ready)) do
           val dual = m.ports(1).kind == DeviceKind.DualJustifier
           val keypad = devices.indexOf(DeviceKind.NttKeypad)
           if keypad >= 0 then
@@ -411,7 +445,7 @@ class Player extends Application:
       new SeparatorMenuItem,item(tr("終了","Quit"),"Ctrl+Q")(stage.close()))
     val game = new Menu(tr("ゲーム","Game"))
     pauseItem.setOnAction(_ => pause())
-    pauseItem.setAccelerator(javafx.scene.input.KeyCombination.valueOf("Space"))
+    pauseItem.setAccelerator(javafx.scene.input.KeyCombination.valueOf("P"))
     resetItem.setText(tr("リセット","Reset"))
     resetItem.setAccelerator(javafx.scene.input.KeyCombination.valueOf("Ctrl+R"))
     resetItem.setOnAction(_ => reset())
@@ -524,8 +558,8 @@ class Player extends Application:
     if devices.contains(DeviceKind.NttKeypad) then
       input.getItems.add(item(tr("NTTデータキーパッドの操作…","NTT Data Keypad controls…")) {
         alert(Alert.AlertType.INFORMATION,deviceName(DeviceKind.NttKeypad),
-          tr("数字 0〜9、K で *、H で #、ピリオドで小数点、C でクリア、End で通信終了。\nテンキーでは *、+、小数点、−、/ が同じ順に対応。Num Lock をオンにしてね。",
-             "Use 0–9, K for *, H for #, period for decimal, C for clear and End to end communication.\nWith Num Lock on, the equivalent keypad keys are *, +, decimal, − and /."))
+          tr("数字 0〜9、K で *、H で #、ピリオドで小数点、Backspace でクリア、End で通信終了。\nテンキーでは *、+、小数点、−、/ が同じ順に対応。Num Lock をオンにしてね。",
+             "Use 0–9, K for *, H for #, period for decimal, Backspace for clear and End to end communication.\nWith Num Lock on, the equivalent keypad keys are *, +, decimal, − and /."))
       })
     val turbo = new CheckMenuItem(tr("スーパースコープ連射","Super Scope turbo"))
     turbo.setSelected(pref.getBoolean("scopeTurbo",false))

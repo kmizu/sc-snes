@@ -600,9 +600,18 @@ class HardwareSuite extends munit.FunSuite:
         assertEquals(clocks.size,if length > 1360 && (dot == 323 || dot == 327) then 6 else 4)
   }
 
+  test("Windows Snes9x defaults map each pad bit without keypad or pause collisions") {
+    import javafx.scene.input.KeyCode.*
+    for (code,i) <- Seq(C,X,ENTER,SPACE,UP,DOWN,LEFT,RIGHT,V,D,A,S).zipWithIndex do
+      assertEquals(Buttons.key(code),0x8000 >> i)
+      assertEquals(NttKeys.key(code),0)
+    assertEquals(Buttons.key(P),0)
+    assertEquals(Buttons.key(BACK_SPACE),0)
+  }
+
   test("NTT Data Keypad sends the signature, all 15 extra keys and high trailing bits on either port") {
     import javafx.scene.input.KeyCode.*
-    val bindings = Seq(DIGIT0,DIGIT1,DIGIT2,DIGIT3,DIGIT4,DIGIT5,DIGIT6,DIGIT7,DIGIT8,DIGIT9,K,H,PERIOD,C,END)
+    val bindings = Seq(DIGIT0,DIGIT1,DIGIT2,DIGIT3,DIGIT4,DIGIT5,DIGIT6,DIGIT7,DIGIT8,DIGIT9,K,H,PERIOD,BACK_SPACE,END)
     val keypad = Seq(NUMPAD0,NUMPAD1,NUMPAD2,NUMPAD3,NUMPAD4,NUMPAD5,NUMPAD6,NUMPAD7,NUMPAD8,NUMPAD9,
       MULTIPLY,ADD,DECIMAL,SUBTRACT,DIVIDE)
     for port <- 0 to 1 do

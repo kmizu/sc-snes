@@ -8,7 +8,7 @@ import javafx.scene.input.KeyCode
 object NttKeys:
   import KeyCode.*
   private val row = Vector(DIGIT0,DIGIT1,DIGIT2,DIGIT3,DIGIT4,DIGIT5,DIGIT6,DIGIT7,DIGIT8,DIGIT9,
-    K,H,PERIOD,C,END)
+    K,H,PERIOD,BACK_SPACE,END)
   private val num = Vector(NUMPAD0,NUMPAD1,NUMPAD2,NUMPAD3,NUMPAD4,NUMPAD5,NUMPAD6,NUMPAD7,NUMPAD8,NUMPAD9,
     MULTIPLY,ADD,DECIMAL,SUBTRACT,DIVIDE)
   private val bits = (0 to 13).map(i => 0x8000 >> i) :+ 1
@@ -18,8 +18,8 @@ object NttKeys:
 object Buttons:
   // Ordered exactly as shifted out of the physical SNES pad.
   val labels = Vector("B","Y","Select","Start","↑","↓","←","→","A","X","L","R")
-  val keys = Vector(KeyCode.Z,KeyCode.A,KeyCode.SHIFT,KeyCode.ENTER,
-    KeyCode.UP,KeyCode.DOWN,KeyCode.LEFT,KeyCode.RIGHT,KeyCode.X,KeyCode.S,KeyCode.Q,KeyCode.W)
+  val keys = Vector(KeyCode.C,KeyCode.X,KeyCode.ENTER,KeyCode.SPACE,
+    KeyCode.UP,KeyCode.DOWN,KeyCode.LEFT,KeyCode.RIGHT,KeyCode.V,KeyCode.D,KeyCode.A,KeyCode.S)
   def mask(index: Int): Int = if index < 0 then 0 else 0x8000 >> index
   def key(code: KeyCode): Int = mask(keys.indexOf(code))
   def clean(mask: Int): Int =

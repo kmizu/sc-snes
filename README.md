@@ -53,15 +53,17 @@ Type 2 は **ファイル → ROMの並び順を指定して開く → Type 2** 
 
 ## 入力
 
+v0.2.1 から [Windows 版 Snes9x の標準配列](https://github.com/snes9xgit/snes9x/blob/master/win32/docs/readme-windows.txt) に合わせています。一時停止は P です。
+
 | SNES | キーボード（1P） | 標準パッド |
 | --- | --- | --- |
 | 十字キー | 矢印キー | 十字キーまたは左スティック |
-| B / A | Z / X | 下 / 右 |
-| Y / X | A / S | 左 / 上 |
-| L / R | Q / W | 左右の肩ボタン |
-| Start / Select | Enter / Shift | Start / Back |
+| B / A | C / V | 下 / 右 |
+| Y / X | X / D | 左 / 上 |
+| L / R | A / S | 左右の肩ボタン |
+| Start / Select | Space / Enter | Start / Back |
 
-「入力」→「ポート 1」または「ポート 2」で **NTTデータキーパッド** を選ぶと、標準ボタンに加えて数字 0〜9、K（*）、H（#）、ピリオド、C、End（通信終了）が使える。テンキーでも入力できる。操作表は「入力」メニューに表示される。接続は 1 台まで。ポート 2 を選ぶと標準ボタンのキーボード操作もポート 2 に移る。モデム通信は未対応。
+「入力」→「ポート 1」または「ポート 2」で **NTTデータキーパッド** を選ぶと、標準ボタンに加えて数字 0〜9、K（*）、H（#）、ピリオド、Backspace、End（通信終了）が使える。テンキーでも入力できる。操作表は「入力」メニューに表示される。接続は 1 台まで。ポート 2 を選ぶと標準ボタンのキーボード操作もポート 2 に移る。モデム通信は未対応。
 
 **ターボファイルツイン** は「入力」→「ポート 2」（またはポート 1）で選択する。続いて「入力」→「ターボファイルツイン」で STF（128 KiB）または TFII（8 KiB × 4 バンク）を選び、必要に応じて「書き込み保護」を有効にする。接続は 1 台まで。全ゲームで共有するため、切り替えはアクセスが終わってから行う。保存先は `%USERPROFILE%\.sc-snes\saves\turbo-file-twin.sav`。STF、TFII 1〜4 の順に並ぶ 160 KiB のデータで、初期値は FF。対応ゲームから初期化して使う。初期化は選択中の領域のデータを消すので注意。
 
@@ -69,13 +71,13 @@ Type 2 は **ファイル → ROMの並び順を指定して開く → Type 2** 
 
 「入力」でマウス、スーパースコープ、Justifier も選べる。ゲーム画面内のマウス操作を選んだ機器に送る。光線銃はポート 2 で使う。左ボタンで発射、右ボタンがカーソルまたはスタート、中ボタンがスコープのポーズ。連射は「入力」で切り替える。光線銃の座標判定は近似。ポインターを使う間は F11 で全画面に切り替える。
 
-「入力」→「ポート 2」→「Justifier（2丁）」では、1丁目はマウス、2丁目はキーボードか2Pパッドで操作する。ピンクの照準が2丁目。矢印キー（十字キー）で移動、Z（B）で発射、Enter（Start）でスタート。A（Y）を押しながら移動すると微調整できる。X（パッドの A）を押している間は画面外を狙う。このモードではキーボードの操作を2Pに割り当てる。
+「入力」→「ポート 2」→「Justifier（2丁）」では、1丁目はマウス、2丁目はキーボードか2Pパッドで操作する。ピンクの照準が2丁目。矢印キー（十字キー）で移動、C（B）で発射、Space（Start）でスタート。X（Y）を押しながら移動すると微調整できる。V（パッドの A）を押している間は画面外を狙う。このモードではキーボードの操作を2Pに割り当てる。
 
 | 操作 | キー |
 | --- | --- |
 | ROMを開く | Ctrl+O |
 | コントローラとキー | Ctrl+I |
-| 一時停止・再開 | Space |
+| 一時停止・再開 | P |
 | リセット | Ctrl+R |
 | ミュート | Ctrl+M |
 | 全画面 | F11 または画面をダブルクリック。Esc で戻る |
@@ -177,4 +179,4 @@ sbt "Test / runMain scsnes.RestoreHarid Romancing-Sa-Ga3.sfc imported.srm restor
 
 ## English quick start
 
-Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. For split images, keep consecutive parts (.1 to .9) together and open .1. Type 1 and Game Doctor 24 Mbit layouts are detected automatically when distinguishable. Choose **File → Open ROM with layout → Type 2** for Type 2 images, or use this menu to override automatic detection. Recent ROMs remembers the selected layout. Press Enter to start, Shift for Select, arrows to move, Z/X for B/A, A/S for Y/X, and Q/W for L/R. Space pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. In Justifier (two guns) mode, aim the first gun with the mouse. The keyboard controls the pink second sight along with pad 2. Use arrows (D-pad) to aim, Z (B) to fire, Enter (Start) to start, hold A (Y) for fine movement or X (pad A) to aim off-screen. For one NTT Data Keypad, select it on either port under Input. The keyboard follows that port. Use 0–9, K (*), H (#), period, C and End. See Input → NTT Data Keypad controls for numpad alternatives. Modem communication is unsupported. Select Turbo File Twin on either port and use Input → Turbo File Twin to choose STF or TFII bank 1–4 and write protection. The shared 160 KiB file turbo-file-twin.sav is initially unformatted. Only switch banks when idle. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1, DSP-1, DSP-2, S-DD1, OBC1, CX4, SPC7110, RTC-4513 and S-RTC support is experimental. DSP-3, DSP-4, ST010, ST011 and ST018 require user-supplied firmware under `%USERPROFILE%\.sc-snes\firmware` (e.g. `dsp3.rom` or `dsp3.program.rom` plus `dsp3.data.rom`). DSP-1 and DSP-2 use their command implementations unless firmware is provided. For the older distance formula, enable Game → DSP-1 / 1A distance calculation. This setting is saved per ROM and defaults to DSP-1B behavior. Sufami Turbo mini-cartridges need a 256 KiB stbios.bin in the firmware directory or an embedded BIOS. Choose **File → Open Sufami Turbo pair** for a second cartridge. Open a .gb or .sgb file to use the built-in Super Game Boy host. Enhanced games can set colors and borders. For four players, choose Input → Port 2 → Multitap. SGB music and effects use approximate instruments. Optional SGB.sfc or SGB2.sfc firmware is experimental. For offline SoundLink audio place a 32 kHz stereo 16-bit PCM recording in `firmware\satellaview\soundlink.wav`. For channels 3 and 4 use soundlink34.wav alongside it. Both recordings advance from receiver connection even when muted by the game. See COMPATIBILITY.md for test coverage. Timing, graphics and sound are approximate. No games are included.
+Double-click **sc-snes.exe** on Windows 10/11 x64. No installer, companion files or separate Java installation are needed. The bundled runtime uses about 130 MB of temporary space while running. Choose **言語 → English** if necessary. Drop a ROM or ZIP onto the window. For split images, keep consecutive parts (.1 to .9) together and open .1. Type 1 and Game Doctor 24 Mbit layouts are detected automatically when distinguishable. Choose **File → Open ROM with layout → Type 2** for Type 2 images, or use this menu to override automatic detection. Recent ROMs remembers the selected layout. Press Space to start, Enter for Select, arrows to move, C/V for B/A, X/D for Y/X, and A/S for L/R. P pauses, F11 toggles full screen. Under **Input → Controllers and keys**, click a cell and press the desired controller button. The default is two pads. Input → Port 2 supports a multitap, mouse, Super Scope or Justifier. A second multitap can also use Port 1. In Justifier (two guns) mode, aim the first gun with the mouse. The keyboard controls the pink second sight along with pad 2. Use arrows (D-pad) to aim, C (B) to fire, Space (Start) to start, hold X (Y) for fine movement or V (pad A) to aim off-screen. For one NTT Data Keypad, select it on either port under Input. The keyboard follows that port. Use 0–9, K (*), H (#), period, Backspace and End. See Input → NTT Data Keypad controls for numpad alternatives. Modem communication is unsupported. Select Turbo File Twin on either port and use Input → Turbo File Twin to choose STF or TFII bank 1–4 and write protection. The shared 160 KiB file turbo-file-twin.sav is initially unformatted. Only switch banks when idle. Battery saves are stored in `%USERPROFILE%\.sc-snes\saves`. Super FX, SA-1, DSP-1, DSP-2, S-DD1, OBC1, CX4, SPC7110, RTC-4513 and S-RTC support is experimental. DSP-3, DSP-4, ST010, ST011 and ST018 require user-supplied firmware under `%USERPROFILE%\.sc-snes\firmware` (e.g. `dsp3.rom` or `dsp3.program.rom` plus `dsp3.data.rom`). DSP-1 and DSP-2 use their command implementations unless firmware is provided. For the older distance formula, enable Game → DSP-1 / 1A distance calculation. This setting is saved per ROM and defaults to DSP-1B behavior. Sufami Turbo mini-cartridges need a 256 KiB stbios.bin in the firmware directory or an embedded BIOS. Choose **File → Open Sufami Turbo pair** for a second cartridge. Open a .gb or .sgb file to use the built-in Super Game Boy host. Enhanced games can set colors and borders. For four players, choose Input → Port 2 → Multitap. SGB music and effects use approximate instruments. Optional SGB.sfc or SGB2.sfc firmware is experimental. For offline SoundLink audio place a 32 kHz stereo 16-bit PCM recording in `firmware\satellaview\soundlink.wav`. For channels 3 and 4 use soundlink34.wav alongside it. Both recordings advance from receiver connection even when muted by the game. See COMPATIBILITY.md for test coverage. Timing, graphics and sound are approximate. No games are included.

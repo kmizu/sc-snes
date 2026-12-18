@@ -5,7 +5,7 @@ enum DeviceKind:
 
 /** Both serial data lines of a controller port share a clock. The four-way
   * adapter switches clock and data together, retaining the other pair's place. */
-final class ControllerPort(val pads: Array[Int], port: Int):
+final class ControllerPort(val pads: Array[Int], port: Int, displayHeight: () => Int = () => 224):
   import DeviceKind.*
   private var connected = Pad
   private[scsnes] var storage = new TurboFileTwin()
@@ -69,7 +69,7 @@ final class ControllerPort(val pads: Array[Int], port: Int):
       case _ => mag
     (if n < 0 then 128 else 0) | distance
 
-  private def onScreen = x >= 0 && x < 256 && y >= 0 && y < 239
+  private def onScreen = x >= 0 && x < 256 && y >= 0 && y < displayHeight()
   def beam(line: Int): Int =
     if kind == DualJustifier && second then
       if !away && line == aimY+1 then aimX+40 else -1

@@ -2443,6 +2443,26 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(m.read(0x421b),0xa2)
     assertEquals(m.read(0x213f) & 64,0)
   }
+  test("Super Scope uses current SETINI height for both cursor reports and beam capture") {
+    val m = new Machine(Cartridge.parse(rom()))
+    val gun = m.ports(1)
+    gun.kind = DeviceKind.Scope
+    gun.x = 255
+    gun.right = true
+    m.write(0x4200,1)
+    for y <- Seq(223,224,238,239) do
+      gun.y = y
+      for height <- Seq(239,224,239) do
+        m.write(0x2133,if height == 239 then 4 else 0)
+        m.frame(false)
+        val visible = y < height
+        assertEquals(m.read(0x421b),if visible then 0x40 else 0x42,s"$height lines, y=$y")
+        assertEquals(m.read(0x213f) & 64,if visible then 64 else 0)
+        m.write(0x4016,1)
+        m.write(0x4016,0)
+        val buttons = (1 to 8).foldLeft(0)((v,_) => (v << 1) | (m.read(0x4017)&1))
+        assertEquals(buttons,if visible then 0x40 else 0x42)
+  }
   test("Daisy-chained Justifiers alternate beam latches and report both sets of buttons") {
     val m = new Machine(Cartridge.parse(rom()))
     val gun = m.ports(1)

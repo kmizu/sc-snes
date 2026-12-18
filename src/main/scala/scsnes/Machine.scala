@@ -52,7 +52,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
   private var fieldClocks = 1364 * lines
   def frameNanos: Long = fieldClocks * 1000000000L / clock
   val pads = new Array[Int](8)
-  val ports = Array.tabulate(2)(new ControllerPort(pads,_))
+  val ports = Array.tabulate(2)(new ControllerPort(pads,_,() => ppu.height))
   private val io = Array.fill(0x400)(0)
   private var busValue, waddr, line, elapsed, waitClocks, hdma = 0
   private var audioClock = 0L

@@ -80,6 +80,26 @@ class RasterSuite extends munit.FunSuite:
     assertEquals(p.pixels(476*512),black)
     assertEquals(p.pixels(477*512),red)
 
+  test("Late overscan leaves blanked rows black and preserves the opposite field"):
+    for flags <- Seq(0,1,8,9); parity <- 0 to 1 do
+      val p = display()
+      p.write(51,flags | 4)
+      for n <- 0 until 2+parity do
+        for y <- 1 to 239 do p.finish(y,true)
+        p.beginFrame()
+      p.palette(0) = 31 << 10
+      p.write(51,flags)
+      for y <- 1 to 229 do p.finish(y,true)
+      p.writeAt(51,flags | 4,85,230,true,flags)
+      for y <- 230 to 239 do p.finish(y,true)
+      val step = 1+(flags & 1)
+      assertEquals(p.rows,239*step)
+      for y <- 224 to 239; x <- 0 until p.width do
+        val row = (y-1)*step
+        val blank = y > 224 && (y < 230 || y == 230 && x < p.width/4)
+        assertEquals(p.pixels((row+parity%step)*512+x),if blank then black else blue,s"$flags $parity $y $x")
+        if step == 2 then assertEquals(p.pixels((row+1-parity)*512+x),red)
+
   test("BG1 through BG4 share fine horizontal scroll across intervening vertical writes"):
     for target <- 0 until 4; source <- 0 until 4 if source != target; fine <- 0 until 8 do
       val p = display()

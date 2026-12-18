@@ -64,13 +64,6 @@ final class Ppu(pal: Boolean):
     oamCheckLine = -1
     mosaicStart = 0
     wideFrame = false
-    // A later overscan field can reveal rows left over from an older
-    // field of the same parity. Clear only the rows that were not scanned.
-    if tallFrame && renderedHeight == 224 then
-      var row = 448+field
-      while row < 478 do
-        java.util.Arrays.fill(woven,row*512,(row+1)*512,0xff000000)
-        row += 2
     previousTall = tallFrame
     tallFrame = false
     renderedHeight = 0
@@ -438,7 +431,17 @@ final class Ppu(pal: Boolean):
   // Physical coordinates are always 256 dots wide. A high resolution
   // segment promotes every pixel emitted so far, including this line.
   private def span(line: Int,left: Int,right: Int,render: Boolean,fetch: Boolean): Unit =
-    if render then renderedHeight = height
+    if render then
+      // SETINI can expose only part of the overscan area. Start it
+      // black, leaving skipped frames and the opposite parity intact.
+      if renderedHeight == 0 then
+        java.util.Arrays.fill(progressive,224*512,239*512,0xff000000)
+        if previousTall then
+          var row = 448+field
+          while row < 478 do
+            java.util.Arrays.fill(woven,row*512,(row+1)*512,0xff000000)
+            row += 2
+      renderedHeight = height
     val high = lineWidth == 512
     // Both parities share a 512-dot surface, even if only one uses hires.
     if render && !wideFrame && (high || interlacedTiming) then
@@ -546,6 +549,12 @@ final class Ppu(pal: Boolean):
       advanceObjects(y,x+1)
       r(0) = old
     else if reg <= 4 || reg == 51 then advanceObjects(y,x+1)
+    if reg == 51 && y > height && y <= 239 && (data & 4) != 0 && x >= 22 then
+      // Dots already scanned during blanking cannot be drawn retroactively.
+      selectLine(y)
+      cursor = cursor.max((x-21).min(256))
+      priorClip = false
+      priorMath = false
     if y > 0 && y <= height && x >= 22 then
       val end = (x-21).min(256)
       // A CPU write to INIDISP briefly exposes the previous data bus

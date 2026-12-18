@@ -457,14 +457,16 @@ object Spc:
     emit(0xeb,0xf4)
     branch(0xd0,first)
     val poll = pos
-    emit(0x7e,0xf4,0xf0,6)           // matching counter selects the data path
-    branch(0x10,poll)
-    emit(0x7e,0xf4)
-    branch(0x30,command)              // a skipped count starts a new block
+    emit(0x7e,0xf4,0xd0,11)          // only an exact counter match accepts data
     emit(0xe4,0xf5,0xcb,0xf4,0xd7,0,0xfc)
     branch(0xd0,poll)
     emit(0xab,1)
-    branch(0x2f,poll)
+    // A page carry and a mismatched counter share the sign check.
+    // Confirm a skipped count before dispatching another command.
+    branch(0x10,poll)
+    emit(0x7e,0xf4)
+    branch(0x10,poll)
+    branch(0x2f,command)
     require(pos == 62)
     emit(0xc0,0xff)
     code

@@ -2515,6 +2515,70 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(cart.linearRom(131072),0x78)
   }
 
+  test("SPC700 IPL rechecks a transient command without accepting stale port data") {
+    val s = new Spc()
+    def until(done: => Boolean): Unit =
+      var left = 2048
+      while left > 0 && !done do
+        s.step()
+        left -= 1
+      assert(done)
+    until(s.output(1) == 0xbb)
+    s.input(2) = 0x80
+    s.input(3) = 2
+    s.input(1) = 1
+    s.input(0) = 0xcc
+    until(s.output(0) == 0xcc)
+    s.input(1) = 0x31
+    s.input(0) = 0
+    until(s.ram(0x280) == 0x31 && s.y == 1)
+    s.input(1) = 0x72
+    s.input(0) = 2
+    until((s.p & 128) != 0) // first CMP observed the skipped count
+    s.input(0) = 0
+    for _ <- 1 to 24 do s.step()
+    assertEquals(s.output(0),0)
+    assertEquals(s.ram(0x281),0)
+    assertEquals(s.y,1)
+    s.input(1) = 0x45
+    s.input(0) = 1
+    until(s.ram(0x281) == 0x45)
+    s.input(1) = 0
+    s.input(0) = 3
+    until(s.pc == 0x280)
+    assertEquals((s.a,s.x,s.y,s.s),(0,0,0,0xef))
+  }
+
+  test("SPC700 IPL transfers across counter wraps and chains a second block above $8000") {
+    val s = new Spc()
+    def waitFor(done: => Boolean): Unit =
+      var remaining = 2048
+      while !done && remaining > 0 do
+        s.step()
+        remaining -= 1
+      assert(done)
+    def command(token: Int,address: Int,mode: Int): Unit =
+      s.input(2) = address & 255
+      s.input(3) = address >> 8
+      s.input(1) = mode
+      s.input(0) = token
+      waitFor(s.output(0) == token)
+    waitFor(s.output(1) == 0xbb)
+    var token = 0xcc
+    for (start,length) <- Seq((0x7f80,512),(0x9203,259)) do
+      command(token,start,1)
+      for i <- 0 until length do
+        s.input(1) = (i*37+i/256+7) & 255
+        s.input(0) = i & 255
+        waitFor(s.output(0) == (i & 255))
+      token = (length+1) & 255
+    command(token,0x9203,0)
+    waitFor(s.pc == 0x9203)
+    for (start,length) <- Seq((0x7f80,512),(0x9203,259)); i <- 0 until length do
+      assertEquals(s.ram(start+i),(i*37+i/256+7) & 255)
+    assertEquals((s.ram(0),s.ram(1)),(3,0x92))
+  }
+
   test("an optional 64-byte SPC700 IPL supplies reset code and rejects invalid lengths") {
     val dir = Files.createTempDirectory("scsnes-ipl")
     val image = dir.resolve("test.sfc")

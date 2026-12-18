@@ -1,5 +1,5 @@
 name := "sc-snes"
-version := "0.2.1"
+version := "0.2.2"
 scalaVersion := "3.8.4"
 Compile / mainClass := Some("scsnes.Main")
 Compile / run / fork := true

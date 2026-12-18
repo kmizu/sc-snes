@@ -17,9 +17,9 @@ object Artwork:
       def channel(s: Int) = ((((a >> s) & 255)*(1-t) + ((b >> s) & 255)*t).toInt << s)
       channel(0) | channel(8) | channel(16)
     for y <- 0 until h do
-      val c = if y < 120 then gradient(0x090d27,0x302966,y/120.0)
-        else if y < 185 then gradient(0x302966,0xff8b83,(y-120)/65.0)
-        else gradient(0x70528e,0x171e49,(y-185)/71.0)
+      val c = if y < 120 then gradient(0x070c29,0x373080,y/120.0)
+        else if y < 185 then gradient(0x373080,0xff9b81,(y-120)/65.0)
+        else gradient(0x9460a4,0x111d53,(y-185)/71.0)
       for x <- 0 until w do put(x,y,c)
     for i <- 0 until 265 do
       val x = random.nextInt(w)
@@ -31,7 +31,11 @@ object Artwork:
             put(x+d,y,0x90d6ef); put(x,y+d,0x90d6ef)
           put(x,y,0xffffff)
     for x <- -14 to 14; y <- -14 to 14 do
-      if x*x+y*y < 192 && (x-6)*(x-6)+(y+5)*(y+5) > 150 then put(315+x,44+y,0xffe4b1)
+      if x*x+y*y < 192 && (x-6)*(x-6)+(y+5)*(y+5) > 150 then put(324+x,41+y,0xffe4b1)
+    for (x,y,length) <- Seq((63,39,34),(113,24,13),(337,83,19)) do
+      for j <- 0 until length do
+        put(x+j,y-j/3,gradient(0xc1ffff,0x1c1b49,j.toDouble/length))
+      put(x,y-1,0xadfdff); put(x,y+1,0xadfdff)
     for i <- 0 until 38 do
       val x = random.nextInt(w)
       val y = 148+random.nextInt(33)
@@ -61,6 +65,41 @@ object Artwork:
       val c = 0x0c112c
       for y <- base until h do put(x,y,c)
       if i%3 == 0 then pine(x,base+5,math.max(5,60-i/2+random.nextInt(40)),c)
+    // A beacon overlooking the lake, with stepped light and a broken reflection.
+    def bar(x: Int,y: Int,width: Int,height: Int,color: Int): Unit =
+      for j <- 0 until height; i <- 0 until width do put(x+i,y+j,color)
+    val ink = 0x101433
+    for i <- -24 to 36 do
+      val top = 179 + (math.abs(i)*0.48).toInt + random.nextInt(3)
+      bar(294+i,top,1,193+(i+24)/5-top,ink)
+    for j <- 0 until 36 do
+      val r = 5+j/10
+      val color = if j%20 < 9 then 0xff707b else 0xffe1bb
+      bar(294-r,145+j,2*r+1,1,ink)
+      bar(295-r,145+j,r,1,color)
+      bar(295,145+j,r-1,1,if j%20 < 9 then 0xa43868 else 0x8e75a3)
+    for y <- Seq(150,164,176) do bar(291,y,2,4,ink)
+    bar(286,142,17,3,ink)
+    bar(288,133,13,9,ink)
+    bar(289,134,11,7,0xff985e)
+    bar(291,135,7,5,0xffed94)
+    bar(293,136,3,3,0xffffed)
+    for i <- 0 to 6 do bar(294-i,126+i,1+2*i,1,if i<5 then 0xff6976 else ink)
+    bar(294,122,1,5,ink)
+    for j <- 0 until 46 do
+      val x = 287-j
+      for y <- 137-j/9 to 137+j/9 do
+        val t = 0.62*(1-j/46.0)
+        put(x,y,gradient(out.getPixelReader.getArgb(x,y),0xffdf83,t))
+    for j <- 0 until 29 do
+      val y = 195+random.nextInt(22)
+      bar(268-(y-195)+random.nextInt(8),y,2+random.nextInt(6),1,0xffb382)
+    for i <- 0 until 56 do
+      val x = random.nextInt(92)
+      put(if i%2==0 then x else w-1-x,205+random.nextInt(51),if i%3==0 then 0xffc978 else 0x685588)
+    for y <- 208 until h; x <- 0 until w do
+      val t = (y-208)/48.0
+      put(x,y,gradient(out.getPixelReader.getArgb(x,y),0x090d23,t*t*0.95))
     out
 
   def title(): WritableImage =

@@ -8,9 +8,9 @@
   -fx-faint-focus-color: transparent;
 }
 .label, .menu-item .label { -fx-text-fill: #ebedff; }
-.menu-bar, .chrome { -fx-background-color: #111429; }
+.menu-bar, .chrome { -fx-background-color: #0c1025; }
 .menu-bar { -fx-padding: 4 8; }
-.menu { -fx-padding: 6 12; }
+.menu { -fx-padding: 6 12; -fx-background-radius: 5; }
 .menu:hover, .menu:showing, .menu-item:focused { -fx-background-color: #353961; }
 .context-menu { -fx-background-color: #1a1e3b; -fx-padding: 5; -fx-background-radius: 6; }
 .menu-item { -fx-padding: 8 14; -fx-background-radius: 3; }
@@ -19,19 +19,35 @@
 .chrome .state { -fx-text-fill: #86edd0; -fx-font-weight: bold; }
 .button { -fx-background-color: #30365b; -fx-text-fill: #edf0ff; -fx-padding: 7 16; -fx-cursor: hand; -fx-background-radius: 5; }
 .button:hover, .button:focused { -fx-background-color: #464d77; }
-.button.open {
-  -fx-font-size: 17px;
+.button.open, .button.controls {
+  -fx-font-size: 16px;
   -fx-font-weight: bold;
-  -fx-background-color: #3d969d, #85f2d7;
+  -fx-graphic-text-gap: 10;
   -fx-background-insets: 0 0 -4 0, 0;
-  -fx-padding: 12 37;
-  -fx-text-fill: #111832;
+  -fx-background-radius: 9;
+  -fx-padding: 12 23;
+  -fx-min-width: 174;
+  -fx-effect: dropshadow(gaussian,#0c0c3080,12,0.1,0,5);
 }
+.glyph { -fx-fill: #93f5e3; -fx-fill-rule: even-odd; }
+.button.open .glyph { -fx-fill: #101936; }
+.button.open { -fx-background-color: #329c9b, #81f6da; -fx-text-fill: #101936; }
+.button.controls { -fx-background-color: #111636, #282c58; }
+.button.controls:hover, .button.controls:focused { -fx-background-color: #20244c, #444789; }
 .button.open:hover, .button.open:focused { -fx-background-color: #54a9ac, #b4ffe9; }
-.button.open:pressed { -fx-translate-y: 3; }
-.drop { -fx-text-fill: #f0eaff; -fx-font-size: 14px; -fx-effect: dropshadow(gaussian,#11132e,5,0.9,0,1); }
-.pause { -fx-font-size: 21px; -fx-font-weight: bold; -fx-background-color: #0e1026ee; -fx-background-radius: 9; -fx-padding: 16 28; }
-.pad-button { -fx-min-width: 98; }
+.button.open:pressed, .button.controls:pressed { -fx-translate-y: 3; }
+.button.recent {
+  -fx-background-color: #7076ac, #161939;
+  -fx-background-insets: 0,1;
+  -fx-background-radius: 18;
+  -fx-graphic-text-gap: 10;
+  -fx-padding: 8 20;
+}
+.button.recent:hover, .button.recent:focused { -fx-background-color: #86edd0,#2c3560; }
+.drop { -fx-text-fill: #e0e6ff; -fx-font-size: 14px; -fx-effect: dropshadow(gaussian,#080923,5,0.45,0,1); }
+.pause { -fx-font-size: 18px; -fx-font-weight: bold; -fx-graphic-text-gap: 13; -fx-background-color: #7eeace,#101633f5; -fx-background-insets: 0,1; -fx-background-radius: 12; -fx-padding: 15 25; }
+.keycap { -fx-font-family: "Segoe UI"; -fx-font-size: 13px; -fx-text-fill: #cff9f2; -fx-background-color: #4a557d,#273056; -fx-background-insets: 0 0 -2 0,0; -fx-background-radius: 5; -fx-padding: 3 9; -fx-min-width: 60; -fx-alignment: center; }
+.pad-button { -fx-min-width: 98; -fx-padding: 4 10; }
 .pad-button:armed, .pad-button.active { -fx-background-color: #81efd3; -fx-text-fill: #101328; }
 .pad-title { -fx-font-weight: bold; -fx-text-fill: #8ef2dd; }
 .hint { -fx-text-fill: #b4b9dc; }

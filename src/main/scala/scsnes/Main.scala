@@ -138,7 +138,16 @@ class Player extends Application:
   private val home = new StackPane
   private val art = new ImageView(Artwork.horizon())
   private val logo = new ImageView(Artwork.title())
-  private val homeControls = new VBox(18)
+  private val homeControls = new VBox(24)
+  private val controls = new Button
+  private val lastRom = new Button
+  private val actions = new HBox(14,open,controls)
+  private val landing = new VBox(10,lastRom,hint)
+  private def glyph(path: String): javafx.scene.shape.SVGPath =
+    val icon = new javafx.scene.shape.SVGPath
+    icon.setContent(path)
+    icon.getStyleClass.add("glyph")
+    icon
   private val timer = new AnimationTimer:
     override def handle(now: Long): Unit = pulse(now)
 
@@ -236,8 +245,11 @@ class Player extends Application:
     if w < 1 || h < 1 then return
     art.setFitWidth(w)
     art.setFitHeight(h)
-    logo.setFitWidth(math.min(476,math.min(w*0.58,h*0.93)))
-    homeControls.setTranslateY(-h*0.07)
+    logo.setFitWidth(math.min(476,math.min(w*0.58,h*0.87)))
+    homeControls.setTranslateY(-h*0.16-math.max(0,510-h)*0.19)
+    homeControls.setSpacing(if h < 460 then 14 else 26)
+    lastRom.setMaxWidth(math.min(440,w-60))
+    StackPane.setMargin(landing,new Insets(0,0,math.min(30,h*0.04),0))
     val ratio = if square then 256.0/current.fold(224)(_.ppu.height) else 4.0/3
     display.setWidth(math.floor(math.min(w,h*ratio)))
     display.setHeight(math.floor(math.min(h,w/ratio)))
@@ -425,6 +437,17 @@ class Player extends Application:
     menus.getMenus.asScala.foreach(_.getItems.clear())
     val file = new Menu(tr("ファイル","File"))
     val recent = new Menu(tr("最近開いたROM","Recent ROMs"))
+    lastRom.setVisible(history.nonEmpty)
+    lastRom.setManaged(history.nonEmpty)
+    lastRom.setOnAction(null)
+    history.headOption.foreach { (entry,b,format) =>
+      val f = Path.of(entry)
+      val second = Option.when(b.nonEmpty)(Path.of(b))
+      val name = f.getFileName.toString + second.fold("")(s => " + "+s.getFileName)
+      lastRom.setText(tr("前回のROM   ·   ","Last ROM   ·   ")+name)
+      lastRom.setTooltip(new Tooltip(name))
+      lastRom.setOnAction(_ => load(f,second,format))
+    }
     history.foreach { (entry,b,format) =>
       val f = Path.of(entry)
       val second = Option.when(b.nonEmpty)(Path.of(b))
@@ -610,9 +633,10 @@ class Player extends Application:
     resetItem.setDisable(idle)
     unloadItem.setDisable(idle)
     pauseItem.setText(if paused then tr("再開","Resume") else tr("一時停止","Pause"))
-    overlay.setText(tr("一時停止","Paused"))
-    open.setText(tr("▶   ROMを開く","▶   Open ROM"))
-    hint.setText(tr("ここにROMをドロップ   ·   SFC / SMC / FIG / ST / BS / GB / ZIP","Drop a ROM here   ·   SFC / SMC / FIG / ST / BS / GB / ZIP"))
+    overlay.setText(tr("一時停止","Paused") + (if paused then tr("    P で再開","    P to resume") else ""))
+    open.setText(tr("ROMを開く","Open ROM"))
+    controls.setText(tr("コントローラとキー","Controls"))
+    hint.setText(tr("ここにROMをドロップ、または Ctrl + O で開く","Drop a ROM here or press Ctrl + O"))
     state.setText(if idle then tr("●  待機中","●  Ready") else if paused || (autoPause && !stage.isFocused) then tr("Ⅱ  一時停止","Ⅱ  Paused") else tr("●  実行中","●  Playing"))
     val pair = slotB.fold("")(b => " + "+b.getFileName)
     stage.setTitle(path.fold("sc-snes")(f => s"${f.getFileName}$pair   —   sc-snes"))
@@ -633,9 +657,13 @@ class Player extends Application:
     pane.lookupButton(ButtonType.CLOSE).asInstanceOf[Button].setText(tr("閉じる","Close"))
     val grid = new GridPane
     grid.setHgap(22); grid.setVgap(5)
+    grid.setMinWidth(Region.USE_PREF_SIZE)
+    grid.setAlignment(Pos.CENTER)
     val deviceNames = new Label
     val note = new Label(tr("割り当てを変えるには、表のボタンを選んでパッドのキーを押してね。","Choose a cell, then press a button or move a stick on that pad."))
     note.getStyleClass.add("hint")
+    note.setWrapText(true)
+    deviceNames.setWrapText(true)
     val players = if devices(0) == DeviceKind.Multitap then 8 else if devices(1) == DeviceKind.Multitap then 5 else 2
     (Seq("SNES",tr("キー  ·  1P","Keys  ·  P1")) ++ (1 to players).map(i => s"USB  ${i}P")).zipWithIndex.foreach { (s,i) =>
       val title = new Label(s)
@@ -647,7 +675,9 @@ class Player extends Application:
     val cells = Array.tabulate(players,12) { (port,i) =>
       if port == 0 then
         grid.add(new Label(Buttons.labels(i)),0,i+1)
-        grid.add(new Label(Buttons.keys(i).getName),1,i+1)
+        val key = new Label(Buttons.keys(i).getName)
+        key.getStyleClass.add("keycap")
+        grid.add(key,1,i+1)
       val button = new Button
       button.getStyleClass.add("pad-button")
       button.setOnAction { _ =>
@@ -692,8 +722,11 @@ class Player extends Application:
     content.setPadding(new Insets(12))
     val scroll = new ScrollPane(content)
     scroll.setFitToWidth(true)
-    scroll.setPrefViewportWidth(math.min(content.prefWidth(-1)+24,javafx.stage.Screen.getPrimary.getVisualBounds.getWidth-140))
-    scroll.setPrefViewportHeight(math.min(620,javafx.stage.Screen.getPrimary.getVisualBounds.getHeight-150))
+    // Before CSS runs, the controls have no skins and report zero preferred width.
+    val bounds = javafx.stage.Screen.getScreensForRectangle(stage.getX,stage.getY,stage.getWidth,stage.getHeight)
+      .asScala.headOption.getOrElse(javafx.stage.Screen.getPrimary).getVisualBounds
+    scroll.setPrefViewportWidth(math.min(490+120*(players-2),bounds.getWidth-100))
+    scroll.setPrefViewportHeight(math.min(620,bounds.getHeight-150))
     pane.setContent(scroll)
     try dialog.showAndWait()
     finally mappingUpdate = () => ()
@@ -711,10 +744,22 @@ class Player extends Application:
     hint.getStyleClass.add("drop")
     art.setSmooth(false); logo.setSmooth(false); logo.setPreserveRatio(true)
     art.setManaged(false)
-    homeControls.getChildren.addAll(logo,open,hint)
+    open.setGraphic(glyph("M1 4 H8 L11 7 H21 V10 H5 L2 19 H1 Z M6 11 H23 L20 20 H3 Z"))
+    controls.setGraphic(glyph("M4 4 H18 L21 7 L23 17 L21 20 H18 L14 16 H8 L4 20 H1 L0 17 L1 8 Z M6 8 V10 H4 V12 H6 V14 H8 V12 H10 V10 H8 V8 Z M14 11 V13 H16 V11 Z M17 8 V10 H19 V8 Z"))
+    controls.setOnAction(_ => configure())
+    controls.getStyleClass.add("controls")
+    lastRom.getStyleClass.add("recent")
+    lastRom.setMnemonicParsing(false)
+    lastRom.setGraphic(glyph("M1 2 L11 9 L1 16 Z"))
+    landing.setAlignment(Pos.CENTER)
+    landing.setMaxSize(Region.USE_PREF_SIZE,Region.USE_PREF_SIZE)
+    StackPane.setAlignment(landing,Pos.BOTTOM_CENTER)
+    actions.setAlignment(Pos.CENTER)
+    homeControls.getChildren.addAll(logo,actions)
     homeControls.setAlignment(Pos.CENTER)
-    home.getChildren.addAll(art,homeControls)
+    home.getChildren.addAll(art,homeControls,landing)
     display.setManaged(false)
+    overlay.setGraphic(glyph("M2 1 H7 V19 H2 Z M12 1 H17 V19 H12 Z"))
     overlay.getStyleClass.add("pause")
     overlay.setVisible(false)
     view.setStyle("-fx-background-color: black;")

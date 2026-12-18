@@ -4,6 +4,10 @@
 
 [Windows x64 版をダウンロード](https://github.com/kmizu/sc-snes/releases/latest) · [互換性と検証範囲](COMPATIBILITY.md)
 
+![SC-SNES の起動画面。夕暮れの湖と灯台を背景に、ROMを開く、コントローラとキー、前回のROMのボタンが並ぶ](assets/sc-snes-home.png)
+
+起動画面の「コントローラとキー」でキー配列を確認できます。履歴があるときは「前回のROM」から最後に開いたソフトを起動できます。画像では下のデモ「月夜」を使っています。
+
 ## 灯台のデモで試す
 
 [![夕暮れの灯台](demo/sunset.png)](demo/sunset.sfc) [![月夜の灯台](demo/night.png)](demo/night.sfc)

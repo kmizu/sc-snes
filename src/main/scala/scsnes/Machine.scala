@@ -314,6 +314,7 @@ final class Machine(val cart: Cartridge, receiverClock: java.time.Clock) extends
       io(r & 1023) = v
       r match
         case 0x4200 =>
+          joy.controlChanged()
           beforeRegister(cycleTime)
           events.setMode(v)
           lockAt = cycleTime

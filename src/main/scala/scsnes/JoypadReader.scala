@@ -10,12 +10,24 @@ private[scsnes] final class JoypadReader(ports: Array[ControllerPort], io: Array
   private var trigger = Int.MaxValue
   private var edge = 0
   private var data = 0
-  def busy: Boolean = edge != 0
+  private def enabled = (io(0x200)&1) != 0
+  def busy: Boolean = edge != 0 && enabled
   def strobe: Boolean = manual || automatic
 
   def write(high: Boolean): Unit =
     if manual && !high && !automatic then latch()
     manual = high
+
+  private def driveAutomatic(high: Boolean): Unit =
+    if automatic && !high && !manual then latch()
+    automatic = high
+
+  // Called after synchronizing to the $4200 write and updating its mirror.
+  // edge names the next event. Until the first sample the clock sequence
+  // can resume, but once sampled an interrupted transfer is abandoned.
+  def controlChanged(): Unit =
+    if edge == 1 then driveAutomatic(enabled)
+    else if edge >= 3 && !enabled then stop()
 
   private def latch(): Unit =
     ports(0).latch(io(0x201))
@@ -37,14 +49,11 @@ private[scsnes] final class JoypadReader(ports: Array[ControllerPort], io: Array
       if trigger < next then
         next = trigger
         trigger = Int.MaxValue
-      val enabled = (io(0x200)&1) != 0
-      if edge == 1 then
-        automatic = false
-        if !manual then latch()
+      if edge == 1 then driveAutomatic(false)
       if !enabled && edge != 1 then stop()
       else
         if edge == 0 then
-          automatic = true
+          driveAutomatic(true)
           java.util.Arrays.fill(io,0x218,0x220,0)
         else if edge >= 2 then
           if (edge&1) == 0 then

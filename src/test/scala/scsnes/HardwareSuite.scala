@@ -712,6 +712,78 @@ class HardwareSuite extends munit.FunSuite:
     assertEquals(io(0x219),0)
   }
 
+  test("Automatic and manual strobes capture only on the shared falling edge") {
+    for manual <- Seq(false,true); resume <- Seq(100,128,255,256) do
+      val pads = Array.fill(8)(0)
+      val ports = Array.tabulate(2)(new ControllerPort(pads,_))
+      val io = new Array[Int](1024)
+      val joy = new JoypadReader(ports,io)
+      def enable(value: Int): Unit =
+        io(0x200) = value
+        joy.controlChanged()
+      val start = 225*1364+298
+      enable(1)
+      joy.start(225*1364,2)
+      joy.advance(start+30)
+      joy.write(manual)
+      pads(0) = 0x8120
+      enable(0)
+      assert(!joy.busy)
+      assertEquals(joy.strobe,manual)
+      pads(0) = 0x4320
+      joy.advance(start+resume)
+      enable(1)
+      assertEquals(joy.strobe,manual || resume < 128)
+      assertEquals(joy.busy,resume < 256)
+      joy.advance(start+resume.max(128))
+      pads(0) = 0x2230
+      joy.write(false)
+      joy.advance(start+4224)
+      val expected = if resume == 256 then 0 else if manual then 0x2230 else if resume < 128 then 0x4320 else 0x8120
+      assertEquals(io(0x218) | (io(0x219)<<8),expected,s"manual=$manual resume=$resume")
+  }
+
+  test("Cancelling between sample and shift preserves all four partial words and the serial position") {
+    for bits <- 0 until 16 do
+      val pads = Array(0xab50,0xc300,0x2280,0,0,0x7ff0,0,0)
+      val ports = Array.tabulate(2)(new ControllerPort(pads,_))
+      ports.foreach(_.kind = DeviceKind.Multitap)
+      val io = Array.fill(1024)(255)
+      val joy = new JoypadReader(ports,io)
+      val start = 225*1364+298
+      joy.start(225*1364,2)
+      joy.advance(start+256*(bits+1))
+      for v <- Seq(0,1) do
+        io(0x200) = v
+        joy.controlChanged()
+        assert(!joy.busy)
+      joy.advance(start+4224)
+      for (slot,i) <- Seq(0,1,5,2).zipWithIndex do
+        assertEquals(io(0x218+2*i) | (io(0x219+2*i)<<8),pads(slot) >> (16-bits))
+      def next(slot: Int) = if bits == 15 then 1 else (pads(slot) >> (14-bits)) & 1
+      assertEquals(ports(0).read(joy.strobe,255),next(0) | (next(5)<<1))
+      assertEquals(ports(1).read(joy.strobe,255),next(1) | (next(2)<<1))
+  }
+
+  test("65C816 disabling auto-read after the first bit cancels the transfer even on immediate re-enable") {
+    for pal <- Seq(false,true); padding <- 0 until 8 do
+      val image = rom(pal=pal)
+      // Read JOY1L until the first B bit arrives. Clear NMITIMEN then
+      // restore A=1 before another serial bit can be shifted in.
+      val program = Seq(0xa9,1,0x8d,0,0x42) ++ Seq.fill(padding)(0xea) ++
+        Seq(0xad,0x18,0x42,0xf0,0xfb,0x9c,0,0x42,0x8d,0,0x42,
+          0xad,0x12,0x42,0x85,0x20,0xdb)
+      program.map(_.toByte).copyToArray(image)
+      val m = new Machine(Cartridge.parse(image))
+      m.pads(0) = 0xb450
+      m.frame(false)
+      assert(m.cpu.stopped)
+      assertEquals(m.wram(0x20) & 1,0)
+      assertEquals(m.read(0x4218) | (m.read(0x4219)<<8),1)
+      m.frame(false)
+      assertEquals(m.read(0x4218) | (m.read(0x4219)<<8),0xb450)
+  }
+
   test("NMI can postpone automatic input before the line 225 strobe without losing line 240") {
     for pal <- Seq(false,true) do
       val image = rom(pal=pal)

@@ -1614,6 +1614,61 @@ class HardwareSuite extends munit.FunSuite:
       assertEquals(g.readHost(0x710000,false),0x34)
   }
 
+  test("Super FX RAM ownership follows GO and RAN independently of ROM ownership") {
+    for pcb <- GsuBoard.values; dma <- Seq(false,true) do
+      val g = new SuperFx(board(0x20,0x15).cart,pcb)
+      val addresses = pcb match
+        case GsuBoard.C0N => Seq(0x600012,0x700012,0xff0012)
+        case GsuBoard.CA => Seq(0x6012,0xbf6012,0x700012,0xf00012)
+        case GsuBoard.CB => Seq(0x6012,0xbf6012,0x700012)
+      for addr <- addresses; mode <- Seq(8,24) do
+        g.writeHost(0x303a,mode)
+        g.writeHost(addr,0x42)
+        assertEquals(g.readHost(addr,dma),0x42)
+        g.writeHost(0x301f,0)
+        assertEquals(g.readHost(addr,dma),-1)
+        g.writeHost(addr,0x77)
+        assertEquals(g.readHost(0x8000,dma),if mode == 8 then 0x78 else 0)
+        g.writeHost(0x303a,mode & ~8)
+        assertEquals(g.readHost(addr,dma),0x42)
+        g.writeHost(addr,0x56)
+        g.writeHost(0x303a,mode)
+        g.writeHost(0x3030,0)
+        assertEquals(g.readHost(addr,dma),0x56)
+  }
+
+  test("Super FX locked RAM returns the CPU bus and DMA transfers the prefetched opcode") {
+    for locked <- Seq(false,true) do
+      val b = rom()
+      b(0x7fd6) = 0x15
+      Seq(0xa9,1,0x8d,0x0b,0x42,0xdb).zipWithIndex.foreach((v,i) => b(i) = v.toByte)
+      val m = new Machine(Cartridge.parse(b))
+      m.write(0x700000,0x45)
+      m.write(0x303a,if locked then 8 else 0)
+      m.write(0x301f,0x80) // GSU waits for ROM
+      m.write(0x7e0001,0x93)
+      assertEquals(m.read(0x6000),if locked then 0x93 else 0x45)
+      Seq(0,0x80,0,0,0x70,1,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.frame(false)
+      assertEquals(m.read(0x7e0000),if locked then 0xdb else 0x45)
+  }
+
+  test("Super FX RAM accepts reverse DMA only after STOP or RAN release") {
+    for running <- Seq(false,true); ran <- Seq(false,true) do
+      val b = rom()
+      b(0x7fd6) = 0x15
+      Seq(0xa9,1,0x8d,0x0b,0x42,0xdb).zipWithIndex.foreach((v,i) => b(i) = v.toByte)
+      val m = new Machine(Cartridge.parse(b))
+      m.write(0x7e0000,0x5a)
+      m.write(0x700000,0x12)
+      m.write(0x303a,if ran then 8 else 0)
+      if running then m.write(0x301f,0x80)
+      Seq(128,0x80,0,0x60,0x80,1,0).zipWithIndex.foreach((v,i) => m.write(0x4300+i,v))
+      m.frame(false)
+      m.write(0x3030,0)
+      assertEquals(m.read(0x700000),if running && ran then 0x12 else 0x5a)
+  }
+
   test("Super FX unmapped banks cannot corrupt game RAM or reveal plain LoROM data") {
     val m = board(0x20,0x15)
     m.write(0x700012,0xa5)
@@ -1760,14 +1815,14 @@ class HardwareSuite extends munit.FunSuite:
         else m.expansion.run(n)
       val delay = 6-speed
       run(2*(2-speed)+delay-1)
-      assertEquals(m.read(0x700001),0)
+      assertEquals(m.cart.ram(0x0001) & 255,0)
       run(1)
-      assertEquals(m.read(0x700001),0x34)
+      assertEquals(m.cart.ram(0x0001) & 255,0x34)
       run(delay-1)
-      assertEquals(m.read(0x700000),0)
+      assertEquals(m.cart.ram(0x0000) & 255,0)
       assertEquals(m.read(0x3004),0)
       run(1)
-      assertEquals(m.read(0x700000),0x12)
+      assertEquals(m.cart.ram(0x0000) & 255,0x12)
       assertEquals(m.read(0x3004) | (m.read(0x3005)<<8),0x1234)
   }
 
@@ -1797,14 +1852,14 @@ class HardwareSuite extends munit.FunSuite:
     m.expansion.run(8)
     m.write(0x303a,0)
     m.expansion.run(80)
-    assertEquals(m.read(0x700000),0)
+    assertEquals(m.cart.ram(0x0000) & 255,0)
     m.write(0x303a,8)
     m.expansion.run(4)
-    assertEquals(m.read(0x700000),0x5a)
+    assertEquals(m.cart.ram(0x0000) & 255,0x5a)
     m.expansion.run(5)
-    assertEquals(m.read(0x700002),0)
+    assertEquals(m.cart.ram(0x0002) & 255,0)
     m.expansion.run(1)
-    assertEquals(m.read(0x700002),0x5a)
+    assertEquals(m.cart.ram(0x0002) & 255,0x5a)
   }
 
   test("Super FX RPIX drains masked PLOT planes before returning a color at either speed") {
@@ -1823,11 +1878,11 @@ class HardwareSuite extends munit.FunSuite:
       val delay = 6-speed
       val planes = Seq(2,4,4,8)(md)
       run(8*(2-speed)+2*delay-1)
-      assertEquals(m.read(0x700000),0x55)
+      assertEquals(m.cart.ram(0x0000) & 255,0x55)
       run(1)
-      assertEquals(m.read(0x700000),0xd5)
+      assertEquals(m.cart.ram(0x0000) & 255,0xd5)
       run((3*planes-2)*delay-1)
-      assertEquals(m.read(0x700001),0x7f)
+      assertEquals(m.cart.ram(0x0001) & 255,0x7f)
       assertEquals(m.read(0x3006),0)
       run(1)
       assertEquals(m.read(0x3006),0xad & ((1 << planes)-1))
@@ -1839,16 +1894,16 @@ class HardwareSuite extends munit.FunSuite:
     m.write(0x3000,3)
     m.write(0x301f,0)
     m.expansion.run(100)
-    assertEquals(m.read(0x700000),0)
+    assertEquals(m.cart.ram(0x0000) & 255,0)
     assert(!m.expansion.irq)
     m.write(0x303a,8)
     m.expansion.run(5)
-    assertEquals(m.read(0x700000),0)
+    assertEquals(m.cart.ram(0x0000) & 255,0)
     m.expansion.run(1)
-    assertEquals(m.read(0x700000),255)
-    assertEquals(m.read(0x700001),0)
+    assertEquals(m.cart.ram(0x0000) & 255,255)
+    assertEquals(m.cart.ram(0x0001) & 255,0)
     m.expansion.run(6)
-    assertEquals(m.read(0x700001),255)
+    assertEquals(m.cart.ram(0x0001) & 255,255)
   }
 
   test("Super FX RPIX flushes two partial 8bpp rows oldest first and preserves COLOR high nibble") {
@@ -1861,10 +1916,10 @@ class HardwareSuite extends munit.FunSuite:
     m.write(0x303a,11)
     m.write(0x301f,0)
     m.expansion.run(30+8*12)
-    assertEquals(m.read(0x700000),128)
-    assertEquals(m.read(0x700400),0)
+    assertEquals(m.cart.ram(0x0000) & 255,128)
+    assertEquals(m.cart.ram(0x0400) & 255,0)
     m.expansion.run(8*12+8*6)
-    assertEquals(m.read(0x700400),128)
+    assertEquals(m.cart.ram(0x0400) & 255,128)
     assertEquals(m.read(0x3000),0xa5)
   }
 

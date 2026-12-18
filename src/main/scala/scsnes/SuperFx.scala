@@ -92,6 +92,9 @@ final class SuperFx private[scsnes](cart: Cartridge,board: GsuBoard) extends Exp
     else if bank < 96 then cart.linearRom(((bank & 31) << 16) | a)
     else ramRead((bank << 16) | a)
 
+  // RAN selects the GSU only while GO is set. Its internal RAM port and
+  // delayed stores remain independent of CPU and DMA bus visibility.
+  private def ownsRam = has(32) && (mode & 8) != 0
   def readHost(addr: Int,dma: Boolean): Int =
     val b = (addr >> 16) & 127
     val a = addr & 65535
@@ -117,13 +120,14 @@ final class SuperFx private[scsnes](cart: Cartridge,board: GsuBoard) extends Exp
       if has(32) && (mode & 16) != 0 then vectors(a & 15) else memory(b,a)
     else
       val offset = board.ramOffset(addr)
-      if offset < 0 then -1 else ramRead(offset)
+      if offset < 0 || ownsRam then -1 else ramRead(offset)
 
   def writeHost(addr: Int,v: Int): Unit =
     val bank = (addr >> 16) & 127
     val a = addr & 65535
     val offset = board.ramOffset(addr)
-    if offset >= 0 then ramWrite(offset,v)
+    if offset >= 0 then
+      if !ownsRam then ramWrite(offset,v)
     else if bank < 64 && a >= 0x3000 && a < 0x3500 then
       if a >= 0x3100 && a < 0x3300 then
         val i = (a-0x3100+cbr) & 511
